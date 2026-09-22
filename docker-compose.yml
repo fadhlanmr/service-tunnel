@@ -1,0 +1,40 @@
+services:
+  service-tunnel:
+    build: .
+    image: service-tunnel:latest
+    container_name: service-tunnel
+
+    # Required so the app sees the HOST's ports/processes/containers, and so
+    # "localhost:<port>" inside the container reaches services on the HOST:
+    network_mode: host
+    pid: host
+
+    environment:
+      # Defaults applied whenever a caller (CLI/API/Prefect) doesn't specify
+      # a method or duration. Change per-environment here, no rebuild needed.
+      SERVICE_TUNNEL_DEFAULT_METHOD: cloudflared
+      SERVICE_TUNNEL_DEFAULT_DURATION_MINUTES: "120"
+
+    volumes:
+      # Talk to the host's Docker daemon (read: docker ps / inspect).
+      # NOTE: this effectively gives the container full control over Docker
+      # on the host. Only run this on a host you trust.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Persist tunnels.json + tunnel logs across restarts.
+      - tunnel-data:/data
+
+    restart: unless-stopped
+
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  tunnel-data:
+
+# CLI usage against the running container:
+#   docker exec -it service-tunnel service-tunnel list
+#   docker exec -it service-tunnel service-tunnel start --name myapp --port 8080
+#   docker exec -it service-tunnel service-tunnel stop myapp
