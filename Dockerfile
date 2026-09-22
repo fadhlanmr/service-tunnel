@@ -12,7 +12,8 @@ FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
         iproute2 \
         procps \
-        docker.io \
+        # docker.io \ python 3.12-slim ship with debian and it split the daemon and cli, so we install docker-cli, i think it's fine if it's not debian? untested
+        docker-cli \
         curl \
         ca-certificates \
     && curl -fsSL -o /usr/local/bin/cloudflared \

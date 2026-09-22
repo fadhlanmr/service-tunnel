@@ -1,14 +1,11 @@
 [project]
 name = "service-tunnel"
-version = "0.2.0"
+version = "0.2.1"
 description = "Discover services on a host (Docker first, then manual) and tunnel to them (cloudflared/ngrok/nip.io/sslip.io) via CLI, REST API, and dashboard."
 requires-python = ">=3.10"
 dependencies = [
     "Flask>=3.0",
 ]
-
-[project.optional-dependencies]
-prefect = ["prefect>=2.14", "requests>=2.31"]
 
 [project.scripts]
 service-tunnel = "service_tunnel.cli:main"
