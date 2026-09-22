@@ -208,7 +208,7 @@ def stop_tunnel_interactive_flow():
         logger.warning("No running tunnels - nothing to offer in the dropdown.")
         return None
     choices = [f"{t['id']}::{t['name']} ({t['method']}) {t['url'] or 'pending'}" for t in running]
-    logger.info(f"Currently running: {', '.join(choices)}")
+    logger.info(f"Currently running: {' , '.join(choices)}")
     logger.info("Paused - open this flow run in the Prefect UI to pick which tunnel to stop.")
 
     SelectionModel = _build_selection_model("tunnel", choices, "Which tunnel should be stopped?")
