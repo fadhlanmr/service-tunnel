@@ -31,6 +31,19 @@ def _url(path: str) -> str:
     return f"{API_BASE}{path}"
 
 
+# A Literal with exactly ONE member serializes to JSON Schema as `const`
+# instead of `enum` - and Prefect's UI only renders an interactive
+# dropdown/select for `enum`. With `const` the form shows a fixed value that
+# can't be picked or submitted, so a single-option choice would silently
+# break the form. Padding with a sentinel keeps it a real, always-submittable
+# dropdown even when there's only one genuine option.
+_CANCEL = "-- cancel (do nothing) --"
+
+
+def _safe_choices(choices: list[str]) -> list[str]:
+    return choices if len(choices) > 1 else [*choices, _CANCEL]
+
+
 def _build_selection_model(field_name: str, choices: list[str], description: str, default: str | None = None):
     """
     Builds a one-off RunInput model whose `field_name` is a Literal of the
@@ -46,7 +59,7 @@ def _build_selection_model(field_name: str, choices: list[str], description: str
     """
     if not choices:
         raise ValueError(f"no choices available for '{field_name}' - nothing to select")
-    literal_type = Literal.__getitem__(tuple(choices))
+    literal_type = Literal.__getitem__(tuple(_safe_choices(choices)))
     field_kwargs = {"description": description}
     if default is not None and default in choices:
         field_kwargs["default"] = default
@@ -166,7 +179,7 @@ def start_tunnel_interactive_flow(default_method: TunnelMethod = "cloudflared",
     SelectionModel = create_model(
         "StartTunnelSelection",
         __base__=RunInput,
-        service=(Literal.__getitem__(tuple(choices)),
+        service=(Literal.__getitem__(tuple(_safe_choices(choices))),
                  Field(..., description="Which discovered service should get a tunnel?")),
         method=(TunnelMethod, Field(default=default_method, description="Tunnel method")),
         duration_minutes=(int, Field(default=default_duration_minutes,
@@ -174,6 +187,10 @@ def start_tunnel_interactive_flow(default_method: TunnelMethod = "cloudflared",
         indefinite=(bool, Field(default=False, description="Never auto-stop")),
     )
     result = pause_flow_run(wait_for_input=SelectionModel)
+
+    if result.service == _CANCEL:
+        logger.info("Cancelled - no service selected.")
+        return None
 
     svc_name, port_str = result.service.rsplit("::", 1)
     entry = start_tunnel(name=svc_name, port=int(port_str), method=result.method,
@@ -213,6 +230,10 @@ def stop_tunnel_interactive_flow():
 
     SelectionModel = _build_selection_model("tunnel", choices, "Which tunnel should be stopped?")
     result = pause_flow_run(wait_for_input=SelectionModel)
+
+    if result.tunnel == _CANCEL:
+        logger.info("Cancelled - no tunnel selected.")
+        return None
 
     tunnel_id = result.tunnel.split("::", 1)[0]
     stopped = stop_tunnel(tunnel_id)

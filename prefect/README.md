@@ -26,6 +26,15 @@ Prefect renders it as a select/dropdown rather than a free-text box. **Open
 the paused flow run in the Prefect UI to see and submit that form** - that's
 where the dropdown lives; it doesn't show up in the terminal.
 
+> **Single-option case:** a `Literal` with only one possible value
+> serializes to JSON Schema as `const` rather than `enum`, and Prefect's UI
+> only renders an interactive dropdown for `enum` - with `const` the form
+> shows a fixed value that can't actually be picked or submitted. So when
+> there's only one real thing to choose (one discovered service, one
+> running tunnel), the dropdown is padded with a
+> `-- cancel (do nothing) --` option to force a real, always-submittable
+> `enum`. Picking it just ends the flow without starting/stopping anything.
+
 > This uses Prefect's "interactive workflows" feature
 > (`prefect.input.RunInput` + `pause_flow_run`), added in 2.13. I don't have
 > `prefect`/`pydantic` installed where I built this (no network access to
