@@ -59,12 +59,26 @@ def load_state() -> list[dict]:
     try:
         return json.loads(STATE_FILE.read_text())
     except (json.JSONDecodeError, OSError):
+        # A corrupt file must never be silently read as "no tunnels" - with
+        # list_tunnels() saving state on every call that would wipe the
+        # records of every live tunnel. Park it aside so it can be
+        # inspected, then start from a clean slate.
+        if STATE_FILE.exists():
+            STATE_FILE.replace(STATE_FILE.with_name(STATE_FILE.name + ".corrupt"))
         return []
 
 
 def save_state(entries: list[dict]) -> None:
+    """
+    Atomic write: a torn file (crash mid-write) would be read back as "no
+    tunnels" and then saved again, silently destroying the records of every
+    running tunnel. Write to a temp file in the same directory and
+    os.replace() it into place so STATE_FILE is only ever a complete file.
+    """
     _ensure_dirs()
-    STATE_FILE.write_text(json.dumps(entries, indent=2))
+    tmp = STATE_FILE.with_name(STATE_FILE.name + f".tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(entries, indent=2))
+    os.replace(tmp, STATE_FILE)
 
 
 # --------------------------------------------------------------------------- 
@@ -99,6 +113,40 @@ def is_pid_alive(pid: int | None) -> bool:
         return True
     except (OSError, ProcessLookupError):
         return False
+
+
+_TUNNEL_BINARIES = ("cloudflared", "ngrok")
+
+
+def _proc_cmdline(pid: int) -> list[str] | None:
+    """argv of /proc/<pid>, or None when /proc is unavailable/unreadable."""
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return None
+    return [a for a in (part.decode("utf-8", "replace") for part in raw.split(b"\0")) if a]
+
+
+def _kill_entry(entry: dict) -> None:
+    """
+    SIGTERM a tunnel entry's process - but only if that PID still belongs to
+    our tunnel binary. is_pid_alive() alone is a TOCTOU check on a bare
+    integer: if the tunnel died and the kernel recycled the PID, a plain
+    kill would SIGTERM an innocent unrelated process. Entries with pid=None
+    (nip.io/sslip.io) have no process and are never signalled.
+    """
+    pid = entry.get("pid")
+    if not pid:
+        return
+    argv = _proc_cmdline(pid)
+    if argv is not None:
+        exe = Path(argv[0]).name
+        if exe not in _TUNNEL_BINARIES:
+            return  # PID no longer ours - never signal it
+    try:
+        os.kill(pid, 15)
+    except OSError:
+        pass
 
 
 def reap_zombie_children() -> None:
@@ -199,7 +247,16 @@ def _poll_ngrok_api(port: int, timeout: int) -> str | None:
             with urllib.request.urlopen("http://127.0.0.1:4040/api/tunnels", timeout=2) as r:
                 data = json.loads(r.read())
             for t in data.get("tunnels", []):
-                if t.get("proto") == "https" and str(port) in t.get("config", {}).get("addr", ""):
+                if t.get("proto") != "https":
+                    continue
+                # addr is "host:port" - compare the port as an integer so
+                # port 80 never matches "localhost:8080"/":18080" (substring)
+                addr = t.get("config", {}).get("addr", "")
+                try:
+                    tport = int(addr.rsplit(":", 1)[-1])
+                except ValueError:
+                    continue
+                if tport == port:
                     return t["public_url"]
         except Exception:
             pass
@@ -228,6 +285,14 @@ def add_tunnel(name: str, port: int, method: str = DEFAULT_METHOD,
         duration_seconds = DEFAULT_DURATION_SECONDS
     if method not in _ADDERS:
         raise ValueError(f"unknown method '{method}', choose from {list(_ADDERS)}")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", name) or ".." in name:
+        raise ValueError(
+            f"invalid tunnel name {name!r}: must be 1-64 characters of "
+            "letters, digits, dot, underscore or dash "
+            "(no spaces, slashes, dots-only, or other path characters)"
+        )
+    if any(e["name"] == name for e in load_state()):
+        raise ValueError(f"tunnel name {name!r} is already in use")
     result = _ADDERS[method](name, port)
     entry = {
         "id": _new_id(),
@@ -275,13 +340,16 @@ def reap_expired() -> None:
             changed = True
             continue
         if e["duration_seconds"]:
-            started = datetime.fromisoformat(e["started_at"])
+            try:
+                started = datetime.fromisoformat(e["started_at"])
+            except (ValueError, TypeError):
+                # Unparseable timestamp: can't compute expiry - treat the
+                # entry as dead instead of crashing the whole list.
+                e["status"] = "stopped"
+                changed = True
+                continue
             if datetime.now(timezone.utc) >= started + timedelta(seconds=e["duration_seconds"]):
-                if e["pid"]:
-                    try:
-                        os.kill(e["pid"], 15)
-                    except OSError:
-                        pass
+                _kill_entry(e)
                 e["status"] = "expired"
                 changed = True
     if changed:
@@ -295,7 +363,19 @@ def list_tunnels() -> list[dict]:
     out = []
     for e in entries:
         e = dict(e)
-        started = datetime.fromisoformat(e["started_at"])
+        try:
+            started = datetime.fromisoformat(e["started_at"])
+        except (ValueError, TypeError):
+            # reap_expired() marks these dead, but never assume it ran first
+            # (or that the entry reappears): report zero elapsed, not a crash.
+            e["elapsed_seconds"] = 0
+            if e["duration_seconds"]:
+                e["remaining_seconds"] = 0
+            else:
+                e["remaining_seconds"] = None
+            e["alive"] = False
+            out.append(e)
+            continue
         elapsed = datetime.now(timezone.utc) - started
         e["elapsed_seconds"] = int(elapsed.total_seconds())
         if e["duration_seconds"]:
@@ -313,11 +393,8 @@ def stop_tunnel(id_or_name: str) -> bool:
     found = False
     for e in entries:
         if e["id"] == id_or_name or e["name"] == id_or_name:
-            if e["status"] == "running" and e["pid"]:
-                try:
-                    os.kill(e["pid"], 15)
-                except OSError:
-                    pass
+            if e["status"] == "running":
+                _kill_entry(e)
             e["status"] = "stopped"
             found = True
     save_state(entries)
@@ -325,7 +402,13 @@ def stop_tunnel(id_or_name: str) -> bool:
 
 
 def remove_tunnel(id_or_name: str) -> bool:
+    """Stop (if needed) and forget: tunnels run in their own session, so a
+    removed running entry would otherwise survive as an orphan process."""
     entries = load_state()
+    for e in entries:
+        if e["id"] == id_or_name or e["name"] == id_or_name:
+            if e["status"] == "running":
+                _kill_entry(e)
     new_entries = [e for e in entries if e["id"] != id_or_name and e["name"] != id_or_name]
     save_state(new_entries)
     return len(new_entries) != len(entries)

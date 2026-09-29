@@ -49,3 +49,6 @@ Thumbs.db
 # Project-specific local data
 local/
 output/
+
+# Agent
+.omo/

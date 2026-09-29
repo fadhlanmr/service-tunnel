@@ -56,8 +56,7 @@ else
         note="manual"
         if [ -n "$pid" ]; then
             procname=$(ps -p "$pid" -o comm= 2>/dev/null || echo "?")
-            if [ "$procname" = "docker-proxy" ] || echo "$DOCKER_PIDS" | grep -qw "$pid"; then
-                note="docker (see above)"
+            if [ "$procname" = "docker-proxy" ] || echo "$DOCKER_PID_NAME" | grep -q "^${pid}"$'\t'; then
                 continue   # already listed in the docker section
             fi
         else
@@ -88,6 +87,6 @@ fi
 
 echo
 echo -e "${DIM}Tip: pick a port from above and run:${NC}"
-echo -e "  ${BOLD}python3 tunnel.py add --name myapp --port <port> --method nip.io${NC}"
+echo -e "  ${BOLD}service-tunnel start --name myapp --port <port> --method nip.io${NC}"
 echo -e "${DIM}or start the dashboard for a point-and-click view:${NC}"
-echo -e "  ${BOLD}python3 dashboard.py${NC}"
+echo -e "  ${BOLD}service-tunnel discover${NC}  # or: docker compose up -d  -> dashboard on :5000"

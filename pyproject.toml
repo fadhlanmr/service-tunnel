@@ -7,6 +7,9 @@ dependencies = [
     "Flask>=3.0",
 ]
 
+[project.optional-dependencies]
+dev = ["pytest"]
+
 [project.scripts]
 service-tunnel = "service_tunnel.cli:main"
 

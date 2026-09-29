@@ -62,6 +62,8 @@
 <script>
 async function j(url, opts){ const r = await fetch(url, opts); return r.json(); }
 
+function esc(s){ return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
 function fmtTime(s){
   if (s === null || s === undefined) return "-";
   s = Math.max(0, s|0);
@@ -86,15 +88,15 @@ async function renderTunnels(){
     <div class="card">
       <div class="row">
         <div>
-          <div class="name">${t.name} <span class="method">${t.method}</span>
-            <span class="badge ${t.url ? badgeClass(t.status) : 'b-pending'}">${t.url ? t.status : 'starting'}</span>
+          <div class="name">${esc(t.name)} <span class="method">${esc(t.method)}</span>
+            <span class="badge ${t.url ? badgeClass(t.status) : 'b-pending'}">${t.url ? esc(t.status) : 'starting'}</span>
           </div>
-          <div class="meta">port ${t.port} &middot; up ${fmtTime(t.elapsed_seconds)}${t.remaining_seconds!==null ? ' &middot; <span class="countdown">'+fmtTime(t.remaining_seconds)+' left</span>' : ''}</div>
-          <div class="url">${t.url || '(resolving URL...)'}</div>
-          <div class="tag">${t.note || ''}</div>
+          <div class="meta">port ${esc(t.port)} &middot; up ${fmtTime(t.elapsed_seconds)}${t.remaining_seconds!==null ? ' &middot; <span class="countdown">'+fmtTime(t.remaining_seconds)+' left</span>' : ''}</div>
+          <div class="url">${esc(t.url) || '(resolving URL...)'}</div>
+          <div class="tag">${esc(t.note) || ''}</div>
         </div>
         <div>
-          ${t.status === "running" ? `<button onclick="stopTunnel('${t.id}')">Stop</button>` : `<button onclick="removeTunnel('${t.id}')">Remove</button>`}
+          ${t.status === "running" ? `<button onclick="stopTunnel('${esc(t.id)}')">Stop</button>` : `<button onclick="removeTunnel('${esc(t.id)}')">Remove</button>`}
         </div>
       </div>
     </div>
@@ -125,11 +127,11 @@ async function renderServices(){
   (data.docker || []).forEach(c => {
     (c.ports && c.ports.length ? c.ports : [null]).forEach(p => {
       if (p === null) return;
-      rows.push({label: `${c.name} <span class="tag">(docker, ${c.image}, pid ${c.pid ?? '?'})</span>`, port: p});
+      rows.push({label: `${esc(c.name)} <span class="tag">(docker, ${esc(c.image)}, pid ${esc(c.pid ?? '?')})</span>`, port: p});
     });
   });
   (data.manual || []).forEach(s => {
-    rows.push({label: `${s.name} <span class="tag">(manual, pid ${s.pid ?? '?'})</span>`, port: s.port});
+    rows.push({label: `${esc(s.name)} <span class="tag">(manual, pid ${esc(s.pid ?? '?')})</span>`, port: s.port});
   });
 
   if (!rows.length){ el.className="empty"; el.textContent="No services discovered. Is Docker running / anything listening on a TCP port?"; return; }
