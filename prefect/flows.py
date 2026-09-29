@@ -24,7 +24,8 @@ from pydantic import Field, create_model
 API_BASE = os.environ.get("SERVICE_TUNNEL_API", "http://localhost:5000").rstrip("/")
 
 # Fixed set of tunnel methods - a real dropdown in the interactive flows below.
-TunnelMethod = Literal["cloudflared", "ngrok", "nip.io", "sslip.io"]
+TunnelMethod = Literal["cloudflared", "ngrok", "nip.io", "sslip.io",
+                       "localhost.run", "runlocal.eu"]
 
 
 def _url(path: str) -> str:

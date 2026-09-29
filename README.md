@@ -10,7 +10,7 @@ one package; one container to run it.
 ```
 service-tunnel/
 ├── pyproject.toml            # installable package -> `service-tunnel` CLI command
-├── requirements.txt          # just Flask, for the Docker build
+├── requirements.txt          # unused/legacy - the Docker build uses pyproject.toml (pip install .)
 ├── Dockerfile / docker-compose.yml
 ├── src/service_tunnel/
 │   ├── discover.py           # service discovery (Docker first, then manual)
@@ -90,6 +90,8 @@ cloudflared / 120 min unless you change the dropdown/duration/checkbox).
 |---|---|---|
 | `cloudflared` *(default)* | Public internet | Yes (outbound only) - works fine with no public IP / behind NAT |
 | `ngrok` | Public internet | Yes (outbound only) |
+| `localhost.run` | Public internet | Yes (outbound SSH only) - no account, no download (uses the system `ssh`); valid TLS, but the free hostname is ephemeral and may rotate every few hours |
+| `runlocal.eu` | Public internet | Yes (outbound only) - no account, but the free tier has a session TTL; requires `npm install -g runlocal` |
 | `nip.io` / `sslip.io` | Only this private network | No - pure DNS, no process, can't expire on its own |
 
 Pick `nip.io`/`sslip.io` explicitly (`--method nip.io`) for pure
@@ -133,6 +135,11 @@ RUN curl -sSL https://ngrok-agent.s3.amazonaws.com/ngrok.asc \
     && apt-get update && apt-get install -y ngrok
 ```
 then `docker exec -it service-tunnel ngrok config add-authtoken <token>` once.
+
+`runlocal.eu` is not bundled the same way - it's an npm package, so add
+Node.js + `npm install -g runlocal` to the image (or just run `runlocal` on
+the host itself). `localhost.run` needs no download: only `openssh-client`,
+which the image already ships.
 
 ## 7. Prefect
 

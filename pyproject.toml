@@ -1,7 +1,7 @@
 [project]
 name = "service-tunnel"
 version = "0.2.1"
-description = "Discover services on a host (Docker first, then manual) and tunnel to them (cloudflared/ngrok/nip.io/sslip.io) via CLI, REST API, and dashboard."
+description = "Discover services on a host (Docker first, then manual) and tunnel to them (cloudflared/ngrok/nip.io/sslip.io/localhost.run/runlocal.eu) via CLI, REST API, and dashboard."
 requires-python = ">=3.10"
 dependencies = [
     "Flask>=3.0",

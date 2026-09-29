@@ -115,7 +115,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--name", required=True)
     s.add_argument("--port", required=True, type=int)
     s.add_argument("--method", default=tunnels.DEFAULT_METHOD,
-                    choices=["nip.io", "sslip.io", "cloudflared", "ngrok"])
+                    choices=["nip.io", "sslip.io", "cloudflared", "ngrok",
+                             "localhost.run", "runlocal.eu"])
     s.add_argument("--duration", type=int, default=tunnels.DEFAULT_DURATION_SECONDS // 60,
                     help="minutes before auto-stop (default: 120)")
     s.add_argument("--indefinite", action="store_true", help="never auto-stop")

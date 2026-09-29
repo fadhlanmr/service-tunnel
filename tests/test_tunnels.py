@@ -7,9 +7,12 @@ directory) instead of reloading.
 """
 import json
 import os
+import re
 import sys
 import urllib.request
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
@@ -178,3 +181,110 @@ def test_bad_timestamp_marks_stopped_and_survives_list(tmp_path, monkeypatch):
     by_id = {o["id"]: o for o in out}
     assert by_id["bad1"]["elapsed_seconds"] == 0
     assert by_id["bad1"]["alive"] is False
+
+
+def test_localhostrun_url_regex():
+    """localhost.run regex matches the three free domains, rejects http/foreign."""
+    rx = re.compile(tunnels._URL_PATTERNS["localhost.run"])
+    assert rx.search("Your free host: https://abcd1234.localhost.run").group(0) \
+        == "https://abcd1234.localhost.run"
+    assert rx.search("https://xxxx.lhr.life").group(0) == "https://xxxx.lhr.life"
+    assert rx.search("https://xxxx.lhr.rocks").group(0) == "https://xxxx.lhr.rocks"
+    assert rx.search("https://evil.example.com") is None
+    assert rx.search("http://abcd1234.localhost.run") is None
+
+
+def test_runlocal_url_regex():
+    """runlocal.eu regex matches the CLI's Forwarding line, rejects http/foreign."""
+    rx = re.compile(tunnels._URL_PATTERNS["runlocal.eu"])
+    assert rx.search("Forwarding https://fuzzy-tiger.runlocal.eu → http://localhost:3000").group(0) \
+        == "https://fuzzy-tiger.runlocal.eu"
+    assert rx.search("https://evil.example.com") is None
+    assert rx.search("http://fuzzy-tiger.runlocal.eu") is None
+
+
+def test_add_localhostrun_spawns_ssh_and_reads_url(tmp_path, monkeypatch):
+    """ssh is spawned with -R forward; the real regex reads the URL from its log."""
+    _state_dirs(tunnels, tmp_path)
+    monkeypatch.setattr(tunnels.shutil, "which", lambda name: "/usr/bin/ssh")
+
+    class _Proc:
+        pid = 777
+
+    argv_seen = []
+
+    def fake_popen(argv, **kw):
+        argv_seen.append(argv)
+        kw["stdout"].write("Your free host: https://abcd1234.localhost.run\n")
+        kw["stdout"].flush()
+        return _Proc()
+
+    monkeypatch.setattr(tunnels.subprocess, "Popen", fake_popen)
+    r = tunnels._add_localhostrun("app", 3000)
+    assert set(r) == {"url", "pid", "log_file", "note"}
+    assert r["pid"] == 777
+    assert r["url"] == "https://abcd1234.localhost.run"
+    assert r["log_file"] == str(tmp_path / "logs" / "app-localhost-run.log")
+    assert argv_seen == [["ssh", "-T", "-o", "StrictHostKeyChecking=accept-new",
+                          "-o", "ServerAliveInterval=30",
+                          "-R", "80:localhost:3000", "nokey@localhost.run"]]
+
+
+def test_add_runlocal_spawns_cli_and_reads_url(tmp_path, monkeypatch):
+    """runlocal <port> is spawned; the real regex reads the URL from its log."""
+    _state_dirs(tunnels, tmp_path)
+    monkeypatch.setattr(tunnels.shutil, "which", lambda name: "/usr/local/bin/runlocal")
+
+    class _Proc:
+        pid = 888
+
+    argv_seen = []
+
+    def fake_popen(argv, **kw):
+        argv_seen.append(argv)
+        kw["stdout"].write("Forwarding https://fuzzy-tiger.runlocal.eu → http://localhost:3000\n")
+        kw["stdout"].flush()
+        return _Proc()
+
+    monkeypatch.setattr(tunnels.subprocess, "Popen", fake_popen)
+    r = tunnels._add_runlocal("app", 3000)
+    assert set(r) == {"url", "pid", "log_file", "note"}
+    assert r["pid"] == 888
+    assert r["url"] == "https://fuzzy-tiger.runlocal.eu"
+    assert r["log_file"] == str(tmp_path / "logs" / "app-runlocal.log")
+    assert argv_seen == [["runlocal", "3000"]]
+
+
+def test_new_methods_registered():
+    """Both adders are in _ADDERS and their binaries pass the PID-reuse guard."""
+    assert tunnels._ADDERS["localhost.run"] is tunnels._add_localhostrun
+    assert tunnels._ADDERS["runlocal.eu"] is tunnels._add_runlocal
+    assert "ssh" in tunnels._TUNNEL_BINARIES
+    assert "runlocal" in tunnels._TUNNEL_BINARIES
+
+
+def test_resolve_pending_url_promotes_new_methods(tmp_path):
+    """A url=None entry is promoted from its log once the URL appears there."""
+    _state_dirs(tunnels, tmp_path)
+    e_lh = _entry(pid=None, method="localhost.run")
+    e_lh["url"] = None
+    e_lh["log_file"] = str(tmp_path / "logs" / "app-localhost-run.log")
+    e_rl = _entry(pid=None, method="runlocal.eu")
+    e_rl["url"] = None
+    e_rl["log_file"] = str(tmp_path / "logs" / "app-runlocal.log")
+    assert tunnels._resolve_pending_url(e_lh)["url"] is None
+    assert tunnels._resolve_pending_url(e_rl)["url"] is None
+    Path(e_lh["log_file"]).write_text("Your free host: https://abcd1234.localhost.run\n")
+    Path(e_rl["log_file"]).write_text("Forwarding https://fuzzy-tiger.runlocal.eu → http://localhost:3000\n")
+    assert tunnels._resolve_pending_url(e_lh)["url"] == "https://abcd1234.localhost.run"
+    assert tunnels._resolve_pending_url(e_rl)["url"] == "https://fuzzy-tiger.runlocal.eu"
+
+
+def test_new_adders_raise_without_binary(tmp_path, monkeypatch):
+    """Missing ssh/runlocal binary is a clear RuntimeError, not a hang."""
+    _state_dirs(tunnels, tmp_path)
+    monkeypatch.setattr(tunnels.shutil, "which", lambda name: None)
+    with pytest.raises(RuntimeError):
+        tunnels._add_localhostrun("app", 3000)
+    with pytest.raises(RuntimeError):
+        tunnels._add_runlocal("app", 3000)

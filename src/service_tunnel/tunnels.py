@@ -1,6 +1,6 @@
 """
 service_tunnel.tunnels
-Creates, tracks, and tears down tunnels to local services. Three methods:
+Creates, tracks, and tears down tunnels to local services. Six methods:
 
   cloudflared         - `cloudflared tunnel --url` "quick tunnel". No account
                         or domain needed. Gives a *.trycloudflare.com URL that
@@ -10,6 +10,14 @@ Creates, tracks, and tears down tunnels to local services. Three methods:
 
   ngrok               - same idea via the ngrok agent. Reads the public URL
                         back from ngrok's local API (127.0.0.1:4040).
+
+  localhost.run     - plain `ssh -R 80:localhost:<port> nokey@localhost.run`
+                      remote port forward - the system's OpenSSH client is the
+                      whole tool. No account, no download; the free hostname
+                      is ephemeral and may rotate every few hours.
+
+  runlocal.eu       - the `runlocal` npm CLI (`runlocal <port>`). No account;
+                      the free tier has a session TTL.
 
   nip.io / sslip.io  - no tunnel process at all, just a wildcard-DNS hostname
                         that resolves to this host's own LAN IP. Only reachable
@@ -115,7 +123,14 @@ def is_pid_alive(pid: int | None) -> bool:
         return False
 
 
-_TUNNEL_BINARIES = ("cloudflared", "ngrok")
+_TUNNEL_BINARIES = ("cloudflared", "ngrok", "ssh", "runlocal")
+
+# method name -> regex that matches its public URL in the child's log
+_URL_PATTERNS = {
+    "cloudflared": r"https://[a-zA-Z0-9-]+\.trycloudflare\.com",
+    "localhost.run": r"https://[a-zA-Z0-9-]+\.(?:localhost\.run|lhr\.life|lhr\.rocks)",
+    "runlocal.eu": r"https://[a-zA-Z0-9-]+\.runlocal\.eu",
+}
 
 
 def _proc_cmdline(pid: int) -> list[str] | None:
@@ -204,7 +219,7 @@ def _add_cloudflared(name: str, port: int, wait: int = 15) -> dict:
         ["cloudflared", "tunnel", "--url", f"http://localhost:{port}"],
         stdout=log_fh, stderr=subprocess.STDOUT, start_new_session=True,
     )
-    url = _wait_for_pattern(log_path, r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", wait)
+    url = _wait_for_pattern(log_path, _URL_PATTERNS["cloudflared"], wait)
     return {"url": url, "pid": proc.pid, "log_file": str(log_path),
             "note": "public URL via Cloudflare's edge - no public IP needed on this host"}
 
@@ -222,6 +237,49 @@ def _add_ngrok(name: str, port: int, wait: int = 15) -> dict:
     url = _poll_ngrok_api(port, wait)
     return {"url": url, "pid": proc.pid, "log_file": str(log_path),
             "note": "public URL via ngrok's edge - no public IP needed on this host"}
+
+
+def _add_localhostrun(name: str, port: int, wait: int = 15) -> dict:
+    if not shutil.which("ssh"):
+        raise RuntimeError(
+            "localhost.run needs the OpenSSH client ('ssh') but it was not "
+            "found. It is normally preinstalled on Linux - e.g. "
+            "'apt-get install openssh-client'."
+        )
+    _ensure_dirs()
+    log_path = LOG_DIR / f"{name}-localhost-run.log"
+    log_fh = open(log_path, "w")
+    proc = subprocess.Popen(
+        ["ssh", "-T", "-o", "StrictHostKeyChecking=accept-new",
+         "-o", "ServerAliveInterval=30",
+         "-R", f"80:localhost:{port}", "nokey@localhost.run"],
+        stdout=log_fh, stderr=subprocess.STDOUT, start_new_session=True,
+    )
+    url = _wait_for_pattern(log_path, _URL_PATTERNS["localhost.run"], wait)
+    return {"url": url, "pid": proc.pid, "log_file": str(log_path),
+            "note": "public URL via localhost.run over SSH - no account needed; "
+                    "free hostnames are ephemeral and may rotate every few hours"}
+
+
+def _add_runlocal(name: str, port: int, wait: int = 15) -> dict:
+    if not shutil.which("runlocal"):
+        raise RuntimeError(
+            "runlocal is not installed. Install it with: "
+            "npm install -g runlocal "
+            "('npx runlocal <port>' also works, but a global install is "
+            "preferred so the process we track is the real one, not an npx wrapper)"
+        )
+    _ensure_dirs()
+    log_path = LOG_DIR / f"{name}-runlocal.log"
+    log_fh = open(log_path, "w")
+    proc = subprocess.Popen(
+        ["runlocal", str(port)],
+        stdout=log_fh, stderr=subprocess.STDOUT, start_new_session=True,
+    )
+    url = _wait_for_pattern(log_path, _URL_PATTERNS["runlocal.eu"], wait)
+    return {"url": url, "pid": proc.pid, "log_file": str(log_path),
+            "note": "public URL via RunLocal - no account needed; "
+                    "the free tier has a session TTL"}
 
 
 def _wait_for_pattern(log_path: Path, pattern: str, timeout: int) -> str | None:
@@ -265,7 +323,8 @@ def _poll_ngrok_api(port: int, timeout: int) -> str | None:
 
 
 _ADDERS = {"nip.io": _add_nip, "sslip.io": lambda n, p: _add_nip(n, p, base="sslip.io"),
-           "cloudflared": _add_cloudflared, "ngrok": _add_ngrok}
+           "cloudflared": _add_cloudflared, "ngrok": _add_ngrok,
+           "localhost.run": _add_localhostrun, "runlocal.eu": _add_runlocal}
 
 
 # --------------------------------------------------------------------------- 
@@ -314,11 +373,11 @@ def add_tunnel(name: str, port: int, method: str = DEFAULT_METHOD,
 
 
 def _resolve_pending_url(entry: dict) -> dict:
-    """If a cloudflared/ngrok tunnel hadn't produced a URL yet, check again."""
+    """If a tunnel hadn't produced a URL yet, check its log again."""
     if entry["url"] or entry["status"] != "running":
         return entry
-    if entry["method"] == "cloudflared" and entry["log_file"]:
-        url = _wait_for_pattern(Path(entry["log_file"]), r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", 1)
+    if entry["method"] in _URL_PATTERNS and entry["log_file"]:
+        url = _wait_for_pattern(Path(entry["log_file"]), _URL_PATTERNS[entry["method"]], 1)
         if url:
             entry["url"] = url
     elif entry["method"] == "ngrok":
