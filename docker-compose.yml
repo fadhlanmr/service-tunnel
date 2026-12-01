@@ -14,6 +14,15 @@ services:
       # a method or duration. Change per-environment here, no rebuild needed.
       SERVICE_TUNNEL_DEFAULT_METHOD: cloudflared
       SERVICE_TUNNEL_DEFAULT_DURATION_MINUTES: "120"
+      # Web/API authentication (if omitted, a random password is generated on
+      # first start and printed in `docker logs service-tunnel`):
+      # SERVICE_TUNNEL_AUTH_USER: admin
+      # SERVICE_TUNNEL_AUTH_PASSWORD: change-me-strong-password
+      # SERVICE_TUNNEL_API_TOKEN: change-me-api-token
+      # Optional path-proxy routes file & custom base domain:
+      # ROUTES_FILE: /data/routes.txt
+      # SERVICE_TUNNEL_PROXY_SITE: https://research-ai-lab.air.id
+      # SERVICE_TUNNEL_PROXY_STRICT_HOST: "0"
 
     volumes:
       # Talk to the host's Docker daemon (read: docker ps / inspect).

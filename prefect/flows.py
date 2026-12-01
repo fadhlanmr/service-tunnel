@@ -23,6 +23,11 @@ from pydantic import Field, create_model
 
 API_BASE = os.environ.get("SERVICE_TUNNEL_API", "http://localhost:5000").rstrip("/")
 
+
+def _headers() -> dict[str, str]:
+    token = os.environ.get("SERVICE_TUNNEL_API_TOKEN", "").strip()
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
 # Fixed set of tunnel methods - a real dropdown in the interactive flows below.
 TunnelMethod = Literal["cloudflared", "ngrok", "nip.io", "sslip.io",
                        "localhost.run", "runlocal.eu"]
@@ -75,14 +80,14 @@ def _build_selection_model(field_name: str, choices: list[str], description: str
 # ---------------------------------------------------------------------------
 @task(name="discover-services", retries=2, retry_delay_seconds=5)
 def discover_services() -> dict:
-    r = requests.get(_url("/api/discover"), timeout=10)
+    r = requests.get(_url("/api/discover"), headers=_headers(), timeout=10)
     r.raise_for_status()
     return r.json()
 
 
 @task(name="list-tunnels", retries=2, retry_delay_seconds=5)
 def list_tunnels() -> list[dict]:
-    r = requests.get(_url("/api/tunnels"), timeout=10)
+    r = requests.get(_url("/api/tunnels"), headers=_headers(), timeout=10)
     r.raise_for_status()
     return r.json()
 
@@ -98,7 +103,7 @@ def start_tunnel(name: str, port: int, method: str = "cloudflared",
         body["indefinite"] = True
     else:
         body["duration_minutes"] = duration_minutes
-    r = requests.post(_url("/api/tunnels"), json=body, timeout=30)
+    r = requests.post(_url("/api/tunnels"), json=body, headers=_headers(), timeout=30)
     if not r.ok:
         raise RuntimeError(f"start_tunnel failed ({r.status_code}): {r.text}")
     return r.json()
@@ -106,7 +111,7 @@ def start_tunnel(name: str, port: int, method: str = "cloudflared",
 
 @task(name="stop-tunnel")
 def stop_tunnel(id_or_name: str) -> dict:
-    r = requests.post(_url(f"/api/tunnels/{id_or_name}/stop"), timeout=10)
+    r = requests.post(_url(f"/api/tunnels/{id_or_name}/stop"), headers=_headers(), timeout=10)
     r.raise_for_status()
     return r.json()
 
@@ -220,13 +225,21 @@ def stop_tunnel_interactive_flow():
     """
     logger = get_run_logger()
     current = list_tunnels()
-    running = [t for t in current if t["status"] == "running"]
+    stoppable = [
+        t for t in current
+        if t.get("status") in ("running", "stopping")
+        or (t["alive"] if t.get("alive") is not None else (t.get("status") == "running"))
+    ]
 
-    if not running:
-        logger.warning("No running tunnels - nothing to offer in the dropdown.")
+    if not stoppable:
+        logger.warning("No running or stopping tunnels - nothing to offer in the dropdown.")
         return None
-    choices = [f"{t['id']}::{t['name']} ({t['method']}) {t['url'] or 'pending'}" for t in running]
-    logger.info(f"Currently running: {' , '.join(choices)}")
+    choices = [
+        f"{t['id']}::{t['name']} ({t['method']}) {t.get('url') or 'pending'}"
+        + (f" [{t['status']}]" if t.get("status") and t.get("status") != "running" else "")
+        for t in stoppable
+    ]
+    logger.info(f"Currently stoppable: {' , '.join(choices)}")
     logger.info("Paused - open this flow run in the Prefect UI to pick which tunnel to stop.")
 
     SelectionModel = _build_selection_model("tunnel", choices, "Which tunnel should be stopped?")

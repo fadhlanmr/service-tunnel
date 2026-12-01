@@ -1,0 +1,311 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<title>Service Tunnels</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --border:#2a2f3a;
+    --text:#e7e9ee; --muted:#8b93a3; --accent:#5b8cff; --green:#3ddc84;
+    --amber:#ffb648; --red:#ff6b6b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+       background:var(--bg);color:var(--text)}
+  header{padding:16px 28px;border-bottom:1px solid var(--border);display:flex;
+         align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+  .hdr-left{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+  header h1{font-size:18px;margin:0;font-weight:600}
+  nav{display:flex;gap:8px}
+  nav a{color:var(--muted);text-decoration:none;font-size:13px;padding:6px 11px;
+        border-radius:7px;border:1px solid transparent}
+  nav a:hover{color:var(--text);border-color:var(--border)}
+  nav a.active{color:var(--text);background:var(--panel2);border-color:var(--border)}
+  .hdr-right{display:flex;align-items:center;gap:10px}
+  header .sub{color:var(--muted);font-size:12.5px}
+  main{max-width:1000px;margin:0 auto;padding:24px 28px 60px}
+  .section-hdr{display:flex;align-items:center;justify-content:space-between;margin:28px 0 12px;gap:12px}
+  h2{font-size:14px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:0}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+        padding:16px 18px;margin-bottom:10px}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+  .name{font-weight:600;font-size:15px}
+  .meta{color:var(--muted);font-size:12.5px;margin-top:3px}
+  .url{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:var(--accent);
+       word-break:break-all}
+  .badge{display:inline-block;padding:2px 9px;border-radius:20px;font-size:11px;font-weight:600}
+  .b-running{background:rgba(61,220,132,.15);color:var(--green)}
+  .b-stopped{background:rgba(139,147,163,.15);color:var(--muted)}
+  .b-expired{background:rgba(255,107,107,.15);color:var(--red)}
+  .b-pending{background:rgba(255,182,72,.15);color:var(--amber)}
+  .b-stopping{background:rgba(255,107,107,.15);color:var(--red)}
+  .error-text{color:var(--red);font-size:12px;margin-top:4px}
+  .method{background:var(--panel2);padding:2px 8px;border-radius:6px;font-size:11px;color:var(--muted)}
+  button{background:var(--panel2);color:var(--text);border:1px solid var(--border);
+         border-radius:7px;padding:6px 12px;font-size:12.5px;cursor:pointer}
+  button:hover{border-color:var(--accent)}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.danger{border-color:rgba(255,107,107,.45);color:var(--red)}
+  button.danger:hover{border-color:var(--red)}
+  .empty{color:var(--muted);font-size:13.5px;padding:20px 0}
+  .svc-row{display:flex;align-items:center;justify-content:space-between;
+           padding:10px 0;border-bottom:1px solid var(--border);gap:12px;flex-wrap:wrap}
+  .svc-row:last-child{border-bottom:none}
+  select,input{background:var(--panel2);color:var(--text);border:1px solid var(--border);
+               border-radius:6px;padding:5px 8px;font-size:12.5px}
+  .countdown{font-variant-numeric:tabular-nums;font-size:12.5px}
+  .tag{color:var(--muted);font-size:11px}
+</style>
+</head>
+<body>
+<header>
+  <div class="hdr-left">
+    <h1>&#128279; Service Tunnels</h1>
+    <nav>
+      <a href="/" class="active">Tunnels</a>
+      <a href="/routes">Path Routing (/path)</a>
+    </nav>
+    <span class="sub" id="lanip"></span>
+  </div>
+  <div class="hdr-right">
+    {% if auth_enabled and auth_user %}
+    <span class="sub">Signed in as <strong>{{ auth_user }}</strong></span>
+    <form method="post" action="/logout" style="margin:0">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Sign Out</button>
+    </form>
+    {% endif %}
+  </div>
+</header>
+<main>
+  <div class="section-hdr">
+    <h2>Active tunnels</h2>
+    <button id="purge-stopped-btn" style="display:none" data-action="purge">Clear Stopped</button>
+  </div>
+  <div id="tunnels" class="empty">loading...</div>
+
+  <div class="section-hdr">
+    <h2>Discovered services</h2>
+  </div>
+  <div id="services" class="empty">loading...</div>
+</main>
+
+<script>
+const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.content || "";
+
+async function apiFetch(url, opts = {}){
+  const headers = Object.assign({}, opts.headers || {});
+  if (CSRF_TOKEN && opts.method && opts.method.toUpperCase() !== "GET"){
+    headers["X-CSRF-Token"] = CSRF_TOKEN;
+  }
+  const r = await fetch(url, Object.assign({}, opts, {headers}));
+  if (r.status === 401){
+    window.location.href = "/login?next=" + encodeURIComponent(window.location.pathname);
+    throw new Error("Authentication required");
+  }
+  return r;
+}
+
+async function j(url, opts){ const r = await apiFetch(url, opts); return r.json(); }
+
+function esc(s){ return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+function fmtTime(s){
+  if (s === null || s === undefined) return "-";
+  s = Math.max(0, s|0);
+  const h = String((s/3600|0)).padStart(2,"0");
+  const m = String((s%3600/60|0)).padStart(2,"0");
+  const sec = String(s%60).padStart(2,"0");
+  return `${h}:${m}:${sec}`;
+}
+
+function badgeClass(status){
+  if (status === "running") return "b-running";
+  if (status === "expired") return "b-expired";
+  if (status === "stopping") return "b-stopping";
+  return "b-stopped";
+}
+
+function formatUrl(t){
+  if (t.url) return esc(t.url);
+  if (t.status === "running") return "(resolving URL...)";
+  return "-";
+}
+
+async function renderTunnels(){
+  let data;
+  try {
+    data = await j("/api/tunnels");
+  } catch (e) {
+    console.error("Failed to fetch tunnels", e);
+    return;
+  }
+  const purgeBtn = document.getElementById("purge-stopped-btn");
+  const hasStopped = Array.isArray(data) && data.some(t => t.status === "stopped" || t.status === "expired");
+  purgeBtn.style.display = hasStopped ? "" : "none";
+
+  const el = document.getElementById("tunnels");
+  if (!data || !data.length){ el.className="empty"; el.textContent="No tunnels yet - add one from a discovered service below."; return; }
+  el.className = "";
+  el.innerHTML = data.map(t => {
+    const isPending = t.status === "running" && !t.url;
+    const badgeText = isPending ? "starting" : esc(t.status);
+    const badgeClassStr = isPending ? "b-pending" : badgeClass(t.status);
+    const tid = esc(t.id);
+    const remainingHtml = (t.remaining_seconds !== null && t.remaining_seconds !== undefined)
+      ? ' &middot; <span class="countdown">' + fmtTime(t.remaining_seconds) + ' left</span>'
+      : '';
+    return `
+    <div class="card">
+      <div class="row">
+        <div>
+          <div class="name">${esc(t.name)} <span class="method">${esc(t.method)}</span>
+            <span class="badge ${badgeClassStr}">${badgeText}</span>
+          </div>
+          <div class="meta">port ${esc(t.port)} &middot; up ${fmtTime(t.elapsed_seconds)}${remainingHtml}</div>
+          <div class="url">${formatUrl(t)}</div>
+          ${t.cleanup_error ? `<div class="error-text">&#9888; Cleanup error: ${esc(t.cleanup_error)}</div>` : ''}
+          <div class="tag">${esc(t.note) || ''}</div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          ${t.status === "running" ? `<button data-action="stop" data-id="${tid}">Stop</button>` : ''}
+          ${t.status === "stopping" ? `
+            <button data-action="stop" data-id="${tid}">Retry Stop</button>
+            <button data-action="remove" data-id="${tid}">Retry Remove</button>
+            <button class="danger" data-action="force-remove" data-id="${tid}" title="Forgets stuck record without signalling unverified processes">Force Remove</button>
+          ` : ''}
+          ${t.status !== "running" && t.status !== "stopping" ? `<button data-action="remove" data-id="${tid}">Remove</button>` : ''}
+        </div>
+      </div>
+    </div>
+  `;}).join("");
+}
+
+async function stopTunnel(id, force = false){
+  const qs = force ? "?force=1" : "";
+  const res = await apiFetch(`/api/tunnels/${encodeURIComponent(id)}/stop${qs}`, {method:"POST"});
+  if (!res.ok){
+    const err = await res.json().catch(() => ({}));
+    alert("Stop failed: " + (err.error || res.statusText));
+  }
+  renderTunnels();
+}
+
+async function removeTunnel(id, force = false){
+  const qs = force ? "?force=1" : "";
+  const res = await apiFetch(`/api/tunnels/${encodeURIComponent(id)}${qs}`, {method:"DELETE"});
+  if (!res.ok){
+    const err = await res.json().catch(() => ({}));
+    alert("Remove failed: " + (err.error || res.statusText));
+  }
+  renderTunnels();
+}
+
+async function purgeStopped(){
+  const res = await apiFetch("/api/tunnels/purge", {method:"POST"});
+  if (!res.ok){
+    const err = await res.json().catch(() => ({}));
+    alert("Some stopped tunnels could not be removed automatically: " + (err.error || JSON.stringify(err.failed || [])));
+  }
+  renderTunnels();
+}
+
+async function addTunnel(name, port, method){
+  const indefinite = document.getElementById(`indef-${port}`).checked;
+  const duration = document.getElementById(`dur-${port}`).value;
+  const body = {name, port: Number(port), method};
+  if (indefinite) body.indefinite = true;
+  else if (duration) body.duration_minutes = parseInt(duration, 10);
+  const res = await apiFetch("/api/tunnels", {
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body: JSON.stringify(body),
+  });
+  if (!res.ok){
+    const e = await res.json().catch(() => ({}));
+    alert("Error: " + (e.error || res.statusText));
+    return;
+  }
+  renderTunnels();
+}
+
+async function renderServices(){
+  let data;
+  try {
+    data = await j("/api/discover");
+  } catch (e) {
+    console.error("Failed to fetch services", e);
+    return;
+  }
+  const el = document.getElementById("services");
+  const rows = [];
+
+  (data.docker || []).forEach(c => {
+    (c.ports && c.ports.length ? c.ports : [null]).forEach(p => {
+      if (p === null) return;
+      rows.push({label: `${esc(c.name)} <span class="tag">(docker, ${esc(c.image)}, pid ${esc(c.pid ?? '?')})</span>`, port: Number(p)});
+    });
+  });
+  (data.manual || []).forEach(s => {
+    rows.push({label: `${esc(s.name)} <span class="tag">(manual, pid ${esc(s.pid ?? '?')})</span>`, port: Number(s.port)});
+  });
+
+  if (!rows.length){ el.className="empty"; el.textContent="No services discovered. Is Docker running / anything listening on a TCP port?"; return; }
+  el.className = "";
+  el.innerHTML = rows.map(r => {
+    const p = esc(r.port);
+    return `
+    <div class="svc-row">
+      <div>${r.label} <span class="tag">:${p}</span></div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <select id="method-${p}">
+          <option value="cloudflared" selected>cloudflared (public, default)</option>
+          <option value="ngrok">ngrok (public)</option>
+          <option value="nip.io">nip.io (LAN only)</option>
+          <option value="sslip.io">sslip.io (LAN only)</option>
+          <option value="localhost.run">localhost.run (public, via SSH)</option>
+          <option value="runlocal.eu">runlocal.eu (public)</option>
+        </select>
+        <input id="dur-${p}" type="number" min="1" placeholder="mins (default 120)" style="width:130px">
+        <label class="tag" style="display:flex;align-items:center;gap:3px;cursor:pointer">
+          <input id="indef-${p}" type="checkbox" style="width:auto"> no auto-stop
+        </label>
+        <button class="primary" data-action="add" data-port="${p}">+ Tunnel</button>
+      </div>
+    </div>
+  `;}).join("");
+}
+
+document.getElementById("tunnels").addEventListener("click", ev => {
+  const btn = ev.target.closest("button[data-action]");
+  if (!btn) return;
+  const action = btn.dataset.action;
+  const id = btn.dataset.id;
+  if (action === "stop") stopTunnel(id, false);
+  else if (action === "remove") removeTunnel(id, false);
+  else if (action === "force-remove") {
+    if (confirm("Force remove this stuck tunnel record? This forgets the record without signalling any unverified OS process.")) {
+      removeTunnel(id, true);
+    }
+  }
+});
+
+document.getElementById("purge-stopped-btn").addEventListener("click", () => purgeStopped());
+
+document.getElementById("services").addEventListener("click", ev => {
+  const btn = ev.target.closest("button[data-action='add']");
+  if (!btn) return;
+  const port = Number(btn.dataset.port);
+  const method = document.getElementById(`method-${port}`).value;
+  addTunnel(`svc-${port}`, port, method);
+});
+
+renderTunnels();
+renderServices();
+setInterval(renderTunnels, 4000);
+setInterval(renderServices, 15000);
+</script>
+</body>
+</html>

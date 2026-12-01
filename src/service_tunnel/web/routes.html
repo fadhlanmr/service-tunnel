@@ -1,0 +1,438 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<title>Path Routing - Service Tunnels</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --border:#2a2f3a;
+    --text:#e7e9ee; --muted:#8b93a3; --accent:#5b8cff; --green:#3ddc84;
+    --amber:#ffb648; --red:#ff6b6b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+       background:var(--bg);color:var(--text)}
+  header{padding:16px 28px;border-bottom:1px solid var(--border);display:flex;
+         align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+  .hdr-left{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+  header h1{font-size:18px;margin:0;font-weight:600}
+  nav{display:flex;gap:8px}
+  nav a{color:var(--muted);text-decoration:none;font-size:13px;padding:6px 11px;
+        border-radius:7px;border:1px solid transparent}
+  nav a:hover{color:var(--text);border-color:var(--border)}
+  nav a.active{color:var(--text);background:var(--panel2);border-color:var(--border)}
+  .hdr-right{display:flex;align-items:center;gap:10px}
+  header .sub{color:var(--muted);font-size:12.5px}
+  main{max-width:1000px;margin:0 auto;padding:24px 28px 60px}
+  h2{font-size:14px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;
+     margin:28px 0 12px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+        padding:16px 18px;margin-bottom:12px}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  .form-grid{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+  .field{display:flex;flex-direction:column;gap:5px}
+  .field label{font-size:12px;color:var(--muted)}
+  input,select,textarea{
+    background:var(--panel2);color:var(--text);border:1px solid var(--border);
+    border-radius:7px;padding:7px 10px;font-size:13px
+  }
+  textarea{width:100%;min-height:170px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+           line-height:1.5;resize:vertical}
+  input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent)}
+  button{background:var(--panel2);color:var(--text);border:1px solid var(--border);
+         border-radius:7px;padding:7px 13px;font-size:12.5px;cursor:pointer}
+  button:hover{border-color:var(--accent)}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.danger{border-color:rgba(255,107,107,.45);color:var(--red)}
+  .badge{display:inline-block;padding:2px 9px;border-radius:20px;font-size:11px;font-weight:600}
+  .b-running{background:rgba(61,220,132,.15);color:var(--green)}
+  .b-stopped{background:rgba(139,147,163,.15);color:var(--muted)}
+  .b-strip{background:rgba(91,140,255,.16);color:var(--accent)}
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+  .muted{color:var(--muted);font-size:12.5px}
+  .pub-link{color:var(--green);text-decoration:none;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
+  .pub-link:hover{text-decoration:underline}
+  .route-row{display:flex;align-items:center;justify-content:space-between;gap:12px;
+             padding:10px 0;border-bottom:1px solid var(--border);flex-wrap:wrap}
+  .route-row:last-child{border-bottom:none}
+  .msg{border-radius:8px;padding:10px 12px;font-size:13px;margin-bottom:14px;display:none}
+  .msg.ok{display:block;background:rgba(61,220,132,.12);border:1px solid rgba(61,220,132,.35);color:var(--green)}
+  .msg.err{display:block;background:rgba(255,107,107,.12);border:1px solid rgba(255,107,107,.35);color:var(--red)}
+  .empty{color:var(--muted);font-size:13.5px;padding:10px 0}
+</style>
+</head>
+<body>
+<header>
+  <div class="hdr-left">
+    <h1>&#128279; Service Tunnels</h1>
+    <nav>
+      <a href="/">Tunnels</a>
+      <a href="/routes" class="active">Path Routing (/path)</a>
+    </nav>
+  </div>
+  <div class="hdr-right">
+    {% if auth_enabled and auth_user %}
+    <span class="sub">Signed in as <strong>{{ auth_user }}</strong></span>
+    <form method="post" action="/logout" style="margin:0">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Sign Out</button>
+    </form>
+    {% endif %}
+  </div>
+</header>
+<main>
+  <div id="status-msg" class="msg"></div>
+
+  <h2>Custom Site / Base Domain</h2>
+  <div class="card">
+    <form id="site-form" class="form-grid">
+      <div class="field" style="min-width:280px;flex:2">
+        <label for="site-base-url">Base Domain or URL (every /path route maps to this site)</label>
+        <input id="site-base-url" type="text" placeholder="https://research-ai-lab.air.id (or research-ai-lab.air.id)">
+      </div>
+      <label class="muted" style="display:flex;align-items:center;gap:6px;padding-bottom:7px;cursor:pointer" title="Only route requests whose Host header matches this domain; other Hosts receive 404">
+        <input id="site-strict-host" type="checkbox"> enforce Host header match
+      </label>
+      <button type="submit" class="primary">Save Site</button>
+    </form>
+    <div id="site-preview" class="muted" style="margin-top:8px"></div>
+  </div>
+
+  <h2>Reverse Proxy Server (/prefix &rarr; upstream)</h2>
+  <div class="card">
+    <div class="row">
+      <div>
+        <div>
+          Status: <span id="proxy-badge" class="badge b-stopped">stopped</span>
+          <span id="proxy-addr" class="mono muted" style="margin-left:8px"></span>
+        </div>
+        <div class="muted" style="margin-top:6px">
+          Routes file: <span id="routes-file" class="mono">...</span> &middot;
+          Changes hot-reload automatically. Unknown paths return <span class="mono">404</span>.
+        </div>
+        <div class="muted" style="margin-top:4px">
+          Tip: You can also run standalone with <span class="mono">service-tunnel proxy --port 80</span> and point your domain (or tunnel) at that port.
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <input id="proxy-host" type="text" value="0.0.0.0" style="width:110px" placeholder="host">
+        <input id="proxy-port" type="number" min="1" max="65535" value="80" style="width:85px" placeholder="port">
+        <button id="proxy-start-btn" class="primary">Start Proxy</button>
+        <button id="proxy-stop-btn" class="danger" style="display:none">Stop Proxy</button>
+      </div>
+    </div>
+  </div>
+
+  <h2>Add or Update Route</h2>
+  <div class="card">
+    <form id="route-form" class="form-grid">
+      <div class="field" style="min-width:170px;flex:1">
+        <label for="r-prefix">Path Prefix</label>
+        <input id="r-prefix" type="text" placeholder="/iot" required>
+      </div>
+      <div class="field" style="min-width:250px;flex:2">
+        <label for="r-upstream">Upstream URL</label>
+        <input id="r-upstream" type="text" placeholder="http://127.0.0.1:13000" required>
+      </div>
+      <div class="field" style="min-width:170px">
+        <label for="r-pick">Quick-fill Local Service</label>
+        <select id="r-pick"><option value="">-- pick discovered port --</option></select>
+      </div>
+      <label class="muted" style="display:flex;align-items:center;gap:5px;padding-bottom:7px;cursor:pointer">
+        <input id="r-strip" type="checkbox"> strip prefix
+      </label>
+      <button type="submit" class="primary">+ Save Route</button>
+    </form>
+    <div id="route-url-preview" class="muted" style="margin-top:8px"></div>
+  </div>
+
+  <h2>Configured Routes</h2>
+  <div class="card">
+    <div id="routes-list" class="empty">loading...</div>
+  </div>
+
+  <h2>Raw routes.txt Editor</h2>
+  <div class="card">
+    <div class="muted" style="margin-bottom:8px">
+      Format: <span class="mono">/prefix http://127.0.0.1:PORT [strip]</span> &mdash; comments starting with <span class="mono">#</span> are preserved.
+    </div>
+    <textarea id="routes-raw" spellcheck="false" placeholder="# prefix  upstream
+# Tambah satu baris per aplikasi. Path lain tidak diteruskan ke Vue.
+/iot http://127.0.0.1:13000
+/arkiv http://127.0.0.1:13010"></textarea>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px">
+      <button id="reload-raw-btn" type="button">Reload</button>
+      <button id="save-raw-btn" type="button" class="primary">Save routes.txt</button>
+    </div>
+  </div>
+</main>
+
+<script>
+const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.content || "";
+let currentSite = {base_url: "", strict_host: false};
+
+async function apiFetch(url, opts = {}){
+  const headers = Object.assign({}, opts.headers || {});
+  if (CSRF_TOKEN && opts.method && opts.method.toUpperCase() !== "GET"){
+    headers["X-CSRF-Token"] = CSRF_TOKEN;
+  }
+  const r = await fetch(url, Object.assign({}, opts, {headers}));
+  if (r.status === 401){
+    window.location.href = "/login?next=" + encodeURIComponent(window.location.pathname);
+    throw new Error("Authentication required");
+  }
+  return r;
+}
+
+function esc(s){ return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+function showMsg(text, isError = false){
+  const el = document.getElementById("status-msg");
+  el.textContent = text;
+  el.className = "msg " + (isError ? "err" : "ok");
+}
+
+function renderSiteConfig(site){
+  currentSite = site || {base_url: "", strict_host: false};
+  document.getElementById("site-base-url").value = currentSite.base_url || "";
+  document.getElementById("site-strict-host").checked = Boolean(currentSite.strict_host);
+  const preview = document.getElementById("site-preview");
+  if (currentSite.base_url){
+    const strictNote = currentSite.strict_host ? " (strict Host matching enabled)" : "";
+    preview.innerHTML = `Active base site: <span class="mono" style="color:var(--green)">${esc(currentSite.base_url)}/&lt;path&gt;</span>${esc(strictNote)}`;
+  } else {
+    preview.textContent = "No custom base domain set yet. Enter a domain like research-ai-lab.air.id so every /path route displays its full URL.";
+  }
+  updateRouteUrlPreview();
+}
+
+function updateRouteUrlPreview(){
+  const el = document.getElementById("route-url-preview");
+  const rawPrefix = document.getElementById("r-prefix").value.trim();
+  if (!currentSite.base_url || !rawPrefix){
+    el.textContent = "";
+    return;
+  }
+  const norm = rawPrefix.startsWith("/") ? rawPrefix : "/" + rawPrefix;
+  el.innerHTML = `Target URL: <span class="mono" style="color:var(--green)">${esc(currentSite.base_url.replace(/\/+$/, "") + norm)}</span>`;
+}
+
+function renderProxyStatus(p){
+  const badge = document.getElementById("proxy-badge");
+  const addr = document.getElementById("proxy-addr");
+  const startBtn = document.getElementById("proxy-start-btn");
+  const stopBtn = document.getElementById("proxy-stop-btn");
+  if (p.running){
+    badge.className = "badge b-running";
+    badge.textContent = "running";
+    addr.textContent = `http://${p.host}:${p.port}`;
+    startBtn.style.display = "none";
+    stopBtn.style.display = "";
+  } else {
+    badge.className = "badge b-stopped";
+    badge.textContent = "stopped";
+    addr.textContent = p.error ? `(${p.error})` : "";
+    startBtn.style.display = "";
+    stopBtn.style.display = "none";
+  }
+  if (p.host) document.getElementById("proxy-host").value = p.host;
+  if (p.port) document.getElementById("proxy-port").value = p.port;
+}
+
+function renderRoutesList(routes){
+  const el = document.getElementById("routes-list");
+  if (!routes || !routes.length){
+    el.className = "empty";
+    el.textContent = "No routes configured yet. Add a /prefix -> upstream route above.";
+    return;
+  }
+  el.className = "";
+  el.innerHTML = routes.map(r => {
+    const p = esc(r.prefix);
+    const u = esc(r.upstream);
+    const pub = r.public_url ? esc(r.public_url) : "";
+    return `
+      <div class="route-row">
+        <div>
+          <div>
+            <span class="mono" style="color:var(--accent);font-weight:600">${p}</span>
+            <span class="muted">&rarr;</span>
+            <span class="mono">${u}</span>
+            ${r.strip ? '<span class="badge b-strip" style="margin-left:8px">strip</span>' : ''}
+          </div>
+          ${pub ? `<div style="margin-top:3px"><a class="pub-link" href="${pub}" target="_blank" rel="noopener noreferrer">${pub}</a></div>` : ''}
+        </div>
+        <div style="display:flex;gap:6px">
+          <button type="button" data-action="edit" data-prefix="${p}" data-upstream="${u}" data-strip="${r.strip ? '1' : '0'}">Edit</button>
+          <button type="button" class="danger" data-action="delete" data-prefix="${p}">Delete</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function loadRoutes(){
+  try {
+    const res = await apiFetch("/api/routes");
+    const data = await res.json();
+    document.getElementById("routes-file").textContent = data.routes_file || "";
+    renderSiteConfig(data.site);
+    renderRoutesList(data.routes || []);
+    document.getElementById("routes-raw").value = data.raw || "";
+    if (data.proxy) renderProxyStatus(data.proxy);
+  } catch (e) {
+    console.error("Failed to load routes", e);
+  }
+}
+
+async function loadDiscoveredPicker(){
+  try {
+    const res = await apiFetch("/api/discover");
+    const data = await res.json();
+    const sel = document.getElementById("r-pick");
+    const opts = ['<option value="">-- pick discovered port --</option>'];
+    (data.docker || []).forEach(c => {
+      (c.ports || []).forEach(p => {
+        opts.push(`<option value="${esc(p)}" data-name="${esc(c.name)}">${esc(c.name)} (docker :${esc(p)})</option>`);
+      });
+    });
+    (data.manual || []).forEach(s => {
+      opts.push(`<option value="${esc(s.port)}" data-name="${esc(s.name)}">${esc(s.name)} (manual :${esc(s.port)})</option>`);
+    });
+    sel.innerHTML = opts.join("");
+  } catch (e) {
+    console.error("Failed to load discovered services", e);
+  }
+}
+
+document.getElementById("site-form").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const base_url = document.getElementById("site-base-url").value.trim();
+  const strict_host = document.getElementById("site-strict-host").checked;
+  const res = await apiFetch("/api/proxy/site", {
+    method: "PUT",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({base_url, strict_host}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok){
+    showMsg("Failed to save base site: " + (data.error || res.statusText), true);
+    return;
+  }
+  renderSiteConfig(data.site);
+  renderRoutesList(data.routes || []);
+  showMsg(data.site.base_url ? `Base site saved: ${data.site.base_url}` : "Base site cleared");
+});
+
+document.getElementById("r-prefix").addEventListener("input", updateRouteUrlPreview);
+
+document.getElementById("r-pick").addEventListener("change", ev => {
+  const port = ev.target.value;
+  if (!port) return;
+  const opt = ev.target.selectedOptions[0];
+  const name = (opt?.dataset?.name || "").replace(/[^A-Za-z0-9_-]/g, "").toLowerCase();
+  document.getElementById("r-upstream").value = `http://127.0.0.1:${port}`;
+  const prefixEl = document.getElementById("r-prefix");
+  if (!prefixEl.value && name) prefixEl.value = `/${name}`;
+  updateRouteUrlPreview();
+});
+
+document.getElementById("route-form").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const prefix = document.getElementById("r-prefix").value.trim();
+  const upstream = document.getElementById("r-upstream").value.trim();
+  const strip = document.getElementById("r-strip").checked;
+  const res = await apiFetch("/api/routes", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({prefix, upstream, strip}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok){
+    showMsg("Failed to save route: " + (data.error || res.statusText), true);
+    return;
+  }
+  showMsg(`Saved route ${prefix} -> ${upstream}`);
+  document.getElementById("r-prefix").value = "";
+  document.getElementById("r-upstream").value = "";
+  document.getElementById("r-strip").checked = false;
+  updateRouteUrlPreview();
+  renderRoutesList(data.routes || []);
+  document.getElementById("routes-raw").value = data.raw || "";
+});
+
+document.getElementById("routes-list").addEventListener("click", async ev => {
+  const btn = ev.target.closest("button[data-action]");
+  if (!btn) return;
+  const action = btn.dataset.action;
+  const prefix = btn.dataset.prefix;
+  if (action === "edit"){
+    document.getElementById("r-prefix").value = prefix;
+    document.getElementById("r-upstream").value = btn.dataset.upstream;
+    document.getElementById("r-strip").checked = btn.dataset.strip === "1";
+    updateRouteUrlPreview();
+    document.getElementById("r-prefix").focus();
+  } else if (action === "delete"){
+    const res = await apiFetch(`/api/routes?prefix=${encodeURIComponent(prefix)}`, {method: "DELETE"});
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok){
+      showMsg("Delete failed: " + (data.error || res.statusText), true);
+      return;
+    }
+    showMsg(`Removed route ${prefix}`);
+    renderRoutesList(data.routes || []);
+    document.getElementById("routes-raw").value = data.raw || "";
+  }
+});
+
+document.getElementById("save-raw-btn").addEventListener("click", async () => {
+  const raw = document.getElementById("routes-raw").value;
+  const res = await apiFetch("/api/routes", {
+    method: "PUT",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({raw}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok){
+    showMsg("Validation error: " + (data.error || res.statusText), true);
+    return;
+  }
+  showMsg(`Saved ${(data.routes || []).length} route(s) to routes.txt`);
+  renderRoutesList(data.routes || []);
+  document.getElementById("routes-raw").value = data.raw || "";
+});
+
+document.getElementById("reload-raw-btn").addEventListener("click", () => loadRoutes());
+
+document.getElementById("proxy-start-btn").addEventListener("click", async () => {
+  const host = document.getElementById("proxy-host").value.trim() || "0.0.0.0";
+  const port = parseInt(document.getElementById("proxy-port").value, 10);
+  const res = await apiFetch("/api/proxy/start", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({host, port}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok){
+    showMsg("Could not start proxy: " + (data.error || res.statusText), true);
+    loadRoutes();
+    return;
+  }
+  showMsg(`Reverse proxy started on http://${data.host}:${data.port}`);
+  renderProxyStatus(data);
+});
+
+document.getElementById("proxy-stop-btn").addEventListener("click", async () => {
+  const res = await apiFetch("/api/proxy/stop", {method: "POST"});
+  const data = await res.json().catch(() => ({}));
+  showMsg("Reverse proxy stopped");
+  renderProxyStatus(data);
+});
+
+loadRoutes();
+loadDiscoveredPicker();
+</script>
+</body>
+</html>

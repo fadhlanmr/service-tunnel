@@ -14,10 +14,13 @@ service-tunnel/
 ├── Dockerfile / docker-compose.yml
 ├── src/service_tunnel/
 │   ├── discover.py           # service discovery (Docker first, then manual)
-│   ├── tunnels.py            # the tunnel engine (nip.io/sslip.io/cloudflared/ngrok)
-│   ├── api.py                # REST API + dashboard, one Flask app
-│   ├── cli.py                # `service-tunnel discover|list|start|stop|remove`
-│   └── web/index.html        # dashboard UI (served by api.py)
+│   ├── tunnels.py            # the tunnel engine (nip.io/sslip.io/cloudflared/ngrok/...)
+│   ├── supervisor.py         # background expiry, reaping, and cleanup supervisor loop
+│   ├── auth.py               # web/API authentication (session + Bearer/Basic) & CSRF
+│   ├── proxy.py              # /path HTTP & WebSocket reverse proxy + routes.txt manager
+│   ├── api.py                # REST API + dashboard + routing UI, one Flask app
+│   ├── cli.py                # `service-tunnel discover|list|start|stop|remove|purge|supervise|proxy|routes|auth`
+│   └── web/                  # dashboard, login, and /path routing UI templates
 ├── scripts/discover.sh       # standalone bash version, no Python needed
 └── prefect/
     ├── flows.py               # list/start/stop flows calling the REST API
@@ -53,10 +56,51 @@ service-tunnel start --name myapp --port 8080                 # defaults: cloudf
 service-tunnel start --name myapp --port 8080 --method nip.io --duration 30
 service-tunnel start --name myapp --port 8080 --indefinite     # never auto-stop
 service-tunnel stop myapp
+service-tunnel stop myapp --force  # detach stuck state record without signalling unverified PIDs
 service-tunnel remove myapp        # stop (if needed) + forget the entry
+service-tunnel remove myapp --force
+service-tunnel purge               # remove all stopped/expired entries (--force also detaches stuck stopping)
+service-tunnel supervise           # persistent monitor loop (expiry & cleanup)
+service-tunnel supervise --interval 10  # custom check interval in seconds (default: 5)
+service-tunnel proxy --port 80     # run /path reverse proxy using routes.txt
+service-tunnel routes list         # list /path -> upstream routes (with base site URLs)
+service-tunnel routes set-site research-ai-lab.air.id [--strict-host]
+service-tunnel routes add /iot http://127.0.0.1:13000 [--strip]
+service-tunnel routes remove /iot
+service-tunnel auth set-password   # set web dashboard username & password
+service-tunnel auth rotate-token   # generate a Bearer API token
 ```
 
-Every subcommand takes `--json` for machine-readable output.
+Every subcommand except `supervise` takes `--json` for machine-readable output.
+`service-tunnel supervise` runs in the foreground; keep it running under a
+service manager (such as systemd or a process supervisor) for continuous
+background supervision.
+
+### Headless Expiry and Supervision
+
+Tunnels run as independent OS process sessions. In headless setups (such as pure
+CLI usage without the Flask API running), **auto-expiry requires an active
+monitor**:
+- Run `service-tunnel supervise [--interval seconds]` in the foreground under
+  a service manager or init daemon (e.g., systemd, supervisord).
+- Alternatively, run `python3 -m service_tunnel.api`, which automatically runs
+  a background supervisor thread during server execution.
+- Note: Pure DNS methods (`nip.io` / `sslip.io`) create no background processes.
+  Expiry marks their record expired in state, but DNS resolution to your host
+  cannot be disabled at the network layer.
+
+### WSGI / Custom Application Server Caveat
+When running the Flask application via a custom WSGI/ASGI server (e.g.
+`gunicorn -w 4 service_tunnel.api:app` or `uwsgi`), `api.main()` is bypassed and
+the background supervisor thread is **not** spawned automatically. In custom
+server deployments, keep `service-tunnel supervise` running as a separate
+systemd unit, container, or service-manager task.
+
+### Safe Process Termination & Migration Caveats
+- **Signal Escalation**: When stopping or expiring tunnels, the system signals the tunnel process and process group first with `SIGTERM`. If processes remain after a timeout window, it escalates to `SIGKILL`.
+- **Identity & PID Verification**: Before signalling a PID, the system verifies process identity (verifying `/proc` starttime, `ps` lstart, boot ID, command line matching expected method/port). If a PID was recycled by an unrelated process or identity is unverifiable, the system fails closed rather than signalling innocent processes.
+- **Migration & Legacy Records**: Old tunnel records created by earlier versions that lack ownership metadata may not be safely verifiable if the original processes were terminated or recycled. In such cases, stop/remove will report a failure (`stopping` status with `cleanup_error`), preserving the state record until manually verified or cleaned.
+- **Cleanup Retries**: If cleanup fails (e.g. process cannot be terminated immediately or permission issue), the record persists with status `stopping` and retains `cleanup_error`. It does not report false success. Both `stop` and `remove` actions can be retried from the CLI or dashboard, and the supervisor reaper will periodically retry pending cleanups.
 
 **Defaults, if you don't specify `--method`/`--duration`: `cloudflared`,
 `120` minutes.** Override per-deployment with env vars instead of flags:
@@ -70,19 +114,43 @@ other. Run it with `python3 -m service_tunnel.api` or via Docker (below).
 
 | | |
 |---|---|
-| `GET /healthz` | `{"status": "ok"}` |
+| `GET /healthz` | `{"status": "ok"}` (unauthenticated for healthchecks) |
+| `GET/POST /login`, `POST /logout` | Web session login & logout (CSRF-protected) |
+| `GET /api/auth/me` | `{"authenticated": true, "user": ..., "auth_enabled": bool}` |
 | `GET /api/discover` | `{"docker": [...], "manual": [...]}` |
-| `GET /api/tunnels` | list of tunnels, with live elapsed/remaining seconds |
+| `GET /api/tunnels` | list of tunnels, with live elapsed/remaining seconds, alive status, and any `cleanup_error` |
 | `POST /api/tunnels` | start one. Body: `{"name", "port", "method"?, "duration_minutes"?, "indefinite"?}` - `method`/`duration_minutes` default to `cloudflared`/`120` when omitted |
-| `POST /api/tunnels/<id>/stop` | `{"stopped": bool}` |
-| `DELETE /api/tunnels/<id>` | `{"removed": bool}` |
+| `POST /api/tunnels/<id>/stop` | `{"stopped": true}` on success (`?force=1` safely detaches stuck records without signalling unverified PIDs); `409` on cleanup failure; `404` if not found |
+| `DELETE /api/tunnels/<id>` | `{"removed": true}` on success (`?force=1` safely forgets stuck records); `409` on cleanup failure; `404` if not found |
+| `POST /api/tunnels/purge` | remove all stopped/expired entries (`?force=1` also detaches stuck `stopping` entries) |
+| `GET /api/routes` | current `/path` routes, raw `routes.txt`, and embedded proxy status |
+| `POST /api/routes` | add/update a route: `{"prefix": "/iot", "upstream": "http://127.0.0.1:13000", "strip": false}` |
+| `PUT /api/routes` | replace all routes via `{"raw": "..."}` or `{"routes": [...]}` |
+| `DELETE /api/routes?prefix=/iot` | delete a route by prefix |
+| `PUT /api/proxy/site` | configure custom base domain/URL (`{"base_url": "https://research-ai-lab.air.id", "strict_host": false}`) |
+| `POST /api/proxy/start`, `/stop` | start or stop the embedded `/path` reverse proxy |
 
-## 4. Dashboard
+## 3a. Authentication & Security
 
-Open `http://<host-lan-ip>:5000` (or `127.0.0.1:5000` if run locally).
-Shows active tunnels with a live countdown and Stop/Remove buttons, and a
-list of discovered services each with a one-click **+ Tunnel** (defaults to
-cloudflared / 120 min unless you change the dropdown/duration/checkbox).
+Web dashboard and API authentication is **enabled by default** (only `/healthz` and `/login` are public):
+- On first startup, if `SERVICE_TUNNEL_AUTH_PASSWORD` / `SERVICE_TUNNEL_AUTH_PASSWORD_HASH` is not set, a strong random password is generated, saved hashed in `~/.service-tunnel/auth.json` (`0600`), and printed once on startup.
+- Configure credentials via env vars (`SERVICE_TUNNEL_AUTH_USER`, `SERVICE_TUNNEL_AUTH_PASSWORD` or `SERVICE_TUNNEL_AUTH_PASSWORD_HASH`, `SERVICE_TUNNEL_API_TOKEN`, `SERVICE_TUNNEL_SECRET_KEY`) or via CLI (`service-tunnel auth set-password`, `service-tunnel auth rotate-token`).
+- Browser sessions use `HttpOnly`, `SameSite=Lax` cookies, per-session CSRF tokens on all mutating requests, and per-IP login rate limiting.
+- Non-browser API clients (curl, Prefect, scripts) can pass `Authorization: Bearer <token>` or HTTP Basic Auth.
+- To explicitly disable auth (only for isolated local dev): set `SERVICE_TUNNEL_AUTH_DISABLED=1`.
+
+## 4. Dashboard & Path Routing (`/path`)
+
+Open `http://<host-lan-ip>:5000` (or `127.0.0.1:5000` if run locally) and sign in:
+- **Tunnels (`/`)**: shows active tunnels with live countdown, Stop/Remove/Force Remove/Clear Stopped actions, and discovered services with one-click **+ Tunnel**.
+- **Path Routing (`/routes`)**: configure `/prefix -> upstream [strip]` routes stored in `routes.txt` (default `~/.service-tunnel/routes.txt`, or override with `ROUTES_FILE`), edit routes visually or as raw `routes.txt`, and start/stop the `/path` HTTP + WebSocket reverse proxy (or run standalone via `service-tunnel proxy --port 80` / `python3 -m service_tunnel.api --proxy-port 80`).
+
+Example `routes.txt`:
+```text
+# prefix  upstream [strip]
+/iot http://127.0.0.1:13000
+/arkiv http://127.0.0.1:13010
+```
 
 ## 5. Which tunnel method to pick
 
@@ -118,9 +186,8 @@ app's whole job is to see and act on the *host*, not the container:
 
 This means **the container effectively has full visibility into, and
 control over, the host's Docker daemon** - only run it on a host you trust,
-and don't expose port 5000 further than you need to (no auth built in; put
-it behind a reverse proxy with auth, or a firewall rule, if it needs to be
-reachable beyond your own trusted LAN). `network_mode: host` needs a real
+keep built-in authentication enabled (and use HTTPS / a reverse proxy or
+firewall rule if exposed beyond your trusted LAN). `network_mode: host` needs a real
 Linux Docker Engine (your VM), not Docker Desktop.
 
 To also bundle `ngrok` into the image, add this to the `Dockerfile`'s

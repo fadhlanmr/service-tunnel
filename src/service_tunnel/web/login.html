@@ -1,0 +1,51 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign In - Service Tunnels</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --border:#2a2f3a;
+    --text:#e7e9ee; --muted:#8b93a3; --accent:#5b8cff; --red:#ff6b6b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+       font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+       background:var(--bg);color:var(--text);padding:20px}
+  .box{width:100%;max-width:380px;background:var(--panel);border:1px solid var(--border);
+       border-radius:12px;padding:28px 26px}
+  h1{font-size:19px;margin:0 0 6px;font-weight:600}
+  .sub{color:var(--muted);font-size:13px;margin-bottom:22px}
+  label{display:block;font-size:12.5px;color:var(--muted);margin-bottom:6px}
+  input[type="text"],input[type="password"]{
+    width:100%;background:var(--panel2);color:var(--text);border:1px solid var(--border);
+    border-radius:7px;padding:9px 11px;font-size:14px;margin-bottom:16px
+  }
+  input:focus{outline:none;border-color:var(--accent)}
+  button{width:100%;background:var(--accent);border:1px solid var(--accent);color:#fff;
+         border-radius:7px;padding:10px 14px;font-size:14px;font-weight:600;cursor:pointer}
+  button:hover{opacity:.92}
+  .err{background:rgba(255,107,107,.12);border:1px solid rgba(255,107,107,.35);
+       color:var(--red);border-radius:7px;padding:10px 12px;font-size:13px;margin-bottom:16px}
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>&#128274; Service Tunnels</h1>
+  <div class="sub">Sign in to manage tunnels and /path routes.</div>
+  {% if error %}
+  <div class="err">{{ error }}</div>
+  {% endif %}
+  <form method="post" action="/login">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ next_url }}">
+    <label for="username">Username</label>
+    <input id="username" name="username" type="text" autocomplete="username" required autofocus value="admin">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button type="submit">Sign In</button>
+  </form>
+</div>
+</body>
+</html>
