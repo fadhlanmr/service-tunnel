@@ -275,17 +275,23 @@ def verify_csrf(request_obj, session_obj: dict) -> bool:
         return False
 
     # Same-origin guard when browser provides Origin or Referer
-    host = request_obj.host
+    allowed_hosts = {request_obj.host}
+    xfh = request_obj.headers.get("X-Forwarded-Host")
+    if xfh:
+        first_xfh = xfh.split(",", 1)[0].strip()
+        if first_xfh:
+            allowed_hosts.add(first_xfh)
+
     origin = request_obj.headers.get("Origin")
     if origin:
         parsed = urlsplit(origin)
-        if parsed.netloc != host:
+        if parsed.netloc not in allowed_hosts:
             return False
     else:
         referer = request_obj.headers.get("Referer")
         if referer:
             parsed = urlsplit(referer)
-            if parsed.netloc and parsed.netloc != host:
+            if parsed.netloc and parsed.netloc not in allowed_hosts:
                 return False
 
     return True

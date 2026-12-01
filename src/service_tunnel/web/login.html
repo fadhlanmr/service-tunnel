@@ -37,7 +37,7 @@
   {% if error %}
   <div class="err">{{ error }}</div>
   {% endif %}
-  <form method="post" action="/login">
+  <form method="post" action="{{ base_path }}/login">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="next" value="{{ next_url }}">
     <label for="username">Username</label>

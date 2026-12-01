@@ -29,13 +29,64 @@ other started):
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
+import re
 import threading
 
 from flask import Flask, g, jsonify, redirect, render_template, request, session, url_for
 from flask.sessions import SecureCookieSessionInterface
 
 from . import auth, discover, proxy, supervisor, tunnels
+
+_SAFE_PREFIX_RE = re.compile(r"^/[A-Za-z0-9._~/-]{1,128}$")
+
+
+def _sanitize_base_path(raw: str | None) -> str:
+    """Validates a mount prefix (e.g. '/service-tunnel'); returns '' if empty/root/invalid."""
+    if not raw or not isinstance(raw, str):
+        return ""
+    val = raw.split(",", 1)[0].strip()
+    if not val or val == "/":
+        return ""
+    if not val.startswith("/"):
+        val = "/" + val
+    val = val.rstrip("/")
+    if not val or "//" in val or not _SAFE_PREFIX_RE.fullmatch(val):
+        return ""
+    if any(seg in (".", "..") for seg in val.split("/")):
+        return ""
+    return val
+
+
+class _PrefixMiddleware:
+    """
+    Allows mounting the Flask app behind a path-based reverse proxy (e.g.
+    `https://research-lab.air.id/service-tunnel`) whether or not the proxy
+    strips the prefix.
+
+    Prefix source priority:
+      1. `app.config["BASE_PATH"]` (e.g. `--base-path /service-tunnel`)
+      2. `SERVICE_TUNNEL_BASE_PATH` environment variable
+      3. `X-Forwarded-Prefix` request header
+    """
+
+    def __init__(self, wsgi_app, flask_app: Flask):
+        self.wsgi_app = wsgi_app
+        self.flask_app = flask_app
+
+    def __call__(self, environ, start_response):
+        configured = self.flask_app.config.get("BASE_PATH") or os.environ.get("SERVICE_TUNNEL_BASE_PATH")
+        raw_prefix = configured if configured else environ.get("HTTP_X_FORWARDED_PREFIX")
+        prefix = _sanitize_base_path(raw_prefix)
+        if prefix:
+            environ["SCRIPT_NAME"] = prefix
+            path_info = environ.get("PATH_INFO", "")
+            if path_info == prefix:
+                environ["PATH_INFO"] = "/"
+            elif path_info.startswith(prefix + "/"):
+                environ["PATH_INFO"] = path_info[len(prefix):] or "/"
+        return self.wsgi_app(environ, start_response)
 
 
 class _LazySecretSessionInterface(SecureCookieSessionInterface):
@@ -48,6 +99,7 @@ class _LazySecretSessionInterface(SecureCookieSessionInterface):
 
 
 app = Flask(__name__, template_folder=str(Path(__file__).parent / "web"))
+app.wsgi_app = _PrefixMiddleware(app.wsgi_app, app)
 app.session_interface = _LazySecretSessionInterface()
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
@@ -144,9 +196,12 @@ def _enforce_auth_and_csrf():
             {"WWW-Authenticate": 'Bearer realm="service-tunnel"'},
         )
 
-    next_url = request.full_path.rstrip("?") if request.query_string else request.path
+    base_path = request.script_root or ""
+    default_next = f"{base_path}/"
+    req_path = f"{base_path}{request.path}"
+    next_url = f"{req_path}?{request.query_string.decode('utf-8', 'ignore')}" if request.query_string else req_path
     if not auth.is_safe_next_url(next_url):
-        next_url = "/"
+        next_url = default_next
     return redirect(url_for("login", next=next_url))
 
 
@@ -168,9 +223,11 @@ def healthz():
 @app.route("/login", methods=["GET", "POST"])
 def login():
     _ensure_secret_key()
-    next_url = request.args.get("next") or request.form.get("next") or "/"
+    base_path = request.script_root or ""
+    default_next = f"{base_path}/"
+    next_url = request.args.get("next") or request.form.get("next") or default_next
     if not auth.is_safe_next_url(next_url):
-        next_url = "/"
+        next_url = default_next
 
     if not _auth_active() or session.get("auth_user"):
         return redirect(next_url)
@@ -200,7 +257,13 @@ def login():
 
     csrf_token = auth.get_csrf_token(session)
     return (
-        render_template("login.html", error=error, next_url=next_url, csrf_token=csrf_token),
+        render_template(
+            "login.html",
+            error=error,
+            next_url=next_url,
+            csrf_token=csrf_token,
+            base_path=base_path,
+        ),
         status_code,
     )
 
@@ -449,6 +512,7 @@ def _page_context() -> dict:
         "csrf_token": csrf_token,
         "auth_user": g.get("auth_user"),
         "auth_enabled": _auth_active(),
+        "base_path": request.script_root or "",
     }
 
 
@@ -473,7 +537,11 @@ def main():
                          help="optional port to auto-start the embedded /path reverse proxy (e.g. 80)")
     parser.add_argument("--proxy-host", default="0.0.0.0",
                          help="bind host for the optional embedded /path reverse proxy")
+    parser.add_argument("--base-path", default=os.environ.get("SERVICE_TUNNEL_BASE_PATH", ""),
+                         help="optional URL prefix when mounted behind a reverse proxy (e.g. /service-tunnel)")
     args = parser.parse_args()
+    if args.base_path:
+        app.config["BASE_PATH"] = _sanitize_base_path(args.base_path)
     try:
         cleanup_interval = supervisor.validate_interval(args.cleanup_interval)
     except ValueError as e:

@@ -242,3 +242,81 @@ def test_api_start_tunnel_rejects_csrf_text_plain_and_bad_inputs(auth_client):
             headers=hdrs,
         )
         assert r.status_code == 400, f"expected 400 for port={bad_port!r}"
+
+
+def test_subpath_prefix_via_x_forwarded_prefix_no_strip_and_strip(auth_client):
+    """Mounting behind /service-tunnel keeps redirects, login, links, and APIs under /service-tunnel."""
+    xfp = {"X-Forwarded-Prefix": "/service-tunnel", "X-Forwarded-Host": "research-lab.air.id"}
+
+    # 1. Proxy WITHOUT strip forwards /service-tunnel directly
+    r1 = auth_client.get("/service-tunnel", headers=xfp)
+    assert r1.status_code == 302
+    assert r1.headers["Location"] == "/service-tunnel/login?next=/service-tunnel/"
+
+    # 2. Proxy WITH strip forwards / with X-Forwarded-Prefix: /service-tunnel
+    r2 = auth_client.get("/", headers=xfp)
+    assert r2.status_code == 302
+    assert r2.headers["Location"] == "/service-tunnel/login?next=/service-tunnel/"
+
+    # Login page renders form action under /service-tunnel/login
+    login_page = auth_client.get("/service-tunnel/login?next=/service-tunnel/", headers=xfp)
+    assert login_page.status_code == 200
+    html = login_page.data.decode("utf-8")
+    assert 'action="/service-tunnel/login"' in html
+    csrf = _extract_csrf_from_html(html)
+
+    # POST login with Origin matching X-Forwarded-Host succeeds and redirects to /service-tunnel/
+    post_login = auth_client.post(
+        "/service-tunnel/login",
+        data={
+            "username": "admin",
+            "password": "super-secret-pass-123",
+            "_csrf_token": csrf,
+            "next": "/service-tunnel/",
+        },
+        headers={**xfp, "Origin": "https://research-lab.air.id"},
+    )
+    assert post_login.status_code == 302
+    assert post_login.headers["Location"] == "/service-tunnel/"
+
+    # Dashboard renders nav links and base-path meta tag under /service-tunnel
+    dash = auth_client.get("/service-tunnel/", headers=xfp)
+    assert dash.status_code == 200
+    dash_html = dash.data.decode("utf-8")
+    assert 'name="base-path" content="/service-tunnel"' in dash_html
+    assert 'href="/service-tunnel/routes"' in dash_html
+    assert 'action="/service-tunnel/logout"' in dash_html
+    dash_csrf = _extract_csrf_from_html(dash_html)
+
+    # API under /service-tunnel works with CSRF + X-Forwarded-Host Origin
+    r_api = auth_client.post(
+        "/service-tunnel/api/routes",
+        json={"prefix": "/iot", "upstream": "http://127.0.0.1:13000"},
+        headers={**xfp, "X-CSRF-Token": dash_csrf, "Origin": "https://research-lab.air.id"},
+    )
+    assert r_api.status_code == 201
+
+    # Logout redirects back to /service-tunnel/login
+    r_out = auth_client.post(
+        "/service-tunnel/logout",
+        data={"_csrf_token": dash_csrf},
+        headers={**xfp, "Origin": "https://research-lab.air.id"},
+    )
+    assert r_out.status_code == 302
+    assert r_out.headers["Location"] == "/service-tunnel/login"
+
+
+def test_subpath_prefix_via_env_var_and_malicious_header_ignored(auth_client, monkeypatch):
+    # Malicious X-Forwarded-Prefix headers are ignored safely
+    assert api._sanitize_base_path("/bad\r\nheader") == ""
+    for evil in ("//evil.com", "/../etc", "/bad?query", "http://evil.com"):
+        r = auth_client.get("/", headers={"X-Forwarded-Prefix": evil})
+        assert r.status_code == 302
+        assert r.headers["Location"].startswith("/login?")
+
+    # SERVICE_TUNNEL_BASE_PATH works even when external proxy doesn't send X-Forwarded-Prefix
+    monkeypatch.setenv("SERVICE_TUNNEL_BASE_PATH", "/service-tunnel")
+    r = auth_client.get("/service-tunnel")
+    assert r.status_code == 302
+    assert r.headers["Location"] == "/service-tunnel/login?next=/service-tunnel/"
+

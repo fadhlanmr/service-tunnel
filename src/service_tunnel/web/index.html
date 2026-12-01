@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="csrf-token" content="{{ csrf_token }}">
+<meta name="base-path" content="{{ base_path }}">
 <title>Service Tunnels</title>
 <style>
   :root{
@@ -64,15 +65,15 @@
   <div class="hdr-left">
     <h1>&#128279; Service Tunnels</h1>
     <nav>
-      <a href="/" class="active">Tunnels</a>
-      <a href="/routes">Path Routing (/path)</a>
+      <a href="{{ base_path }}/" class="active">Tunnels</a>
+      <a href="{{ base_path }}/routes">Path Routing (/path)</a>
     </nav>
     <span class="sub" id="lanip"></span>
   </div>
   <div class="hdr-right">
     {% if auth_enabled and auth_user %}
     <span class="sub">Signed in as <strong>{{ auth_user }}</strong></span>
-    <form method="post" action="/logout" style="margin:0">
+    <form method="post" action="{{ base_path }}/logout" style="margin:0">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
       <button type="submit">Sign Out</button>
     </form>
@@ -94,15 +95,21 @@
 
 <script>
 const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.content || "";
+const BASE_PATH = (document.querySelector('meta[name="base-path"]')?.content || "").replace(/\/+$/, "");
+
+function withBase(path){
+  if (!BASE_PATH || !path.startsWith("/") || path.startsWith(BASE_PATH + "/")) return path;
+  return BASE_PATH + path;
+}
 
 async function apiFetch(url, opts = {}){
   const headers = Object.assign({}, opts.headers || {});
   if (CSRF_TOKEN && opts.method && opts.method.toUpperCase() !== "GET"){
     headers["X-CSRF-Token"] = CSRF_TOKEN;
   }
-  const r = await fetch(url, Object.assign({}, opts, {headers}));
+  const r = await fetch(withBase(url), Object.assign({}, opts, {headers}));
   if (r.status === 401){
-    window.location.href = "/login?next=" + encodeURIComponent(window.location.pathname);
+    window.location.href = withBase("/login") + "?next=" + encodeURIComponent(window.location.pathname);
     throw new Error("Authentication required");
   }
   return r;

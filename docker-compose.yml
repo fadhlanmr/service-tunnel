@@ -19,6 +19,9 @@ services:
       # SERVICE_TUNNEL_AUTH_USER: admin
       # SERVICE_TUNNEL_AUTH_PASSWORD: change-me-strong-password
       # SERVICE_TUNNEL_API_TOKEN: change-me-api-token
+      # Optional subpath prefix if mounted behind an external reverse proxy
+      # that doesn't send X-Forwarded-Prefix (e.g. /service-tunnel):
+      # SERVICE_TUNNEL_BASE_PATH: /service-tunnel
       # Optional path-proxy routes file & custom base domain:
       # ROUTES_FILE: /data/routes.txt
       # SERVICE_TUNNEL_PROXY_SITE: https://research-ai-lab.air.id

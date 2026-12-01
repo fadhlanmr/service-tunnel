@@ -422,3 +422,37 @@ def test_api_and_cli_set_site(isolated_routes, capsys):
     assert "https://research-ai-lab.air.id" in out
     assert proxy.load_proxy_config()["strict_host"] is True
 
+
+def test_proxy_strip_rewrites_root_relative_location_redirects(isolated_routes):
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", "/login?next=/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, fmt, *args):
+            pass
+
+    up = HTTPServer(("127.0.0.1", 0), RedirectHandler)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    proxy.save_routes_raw(f"/myapp http://127.0.0.1:{up.server_address[1]} strip\n", routes_file=isolated_routes)
+    prx = proxy.PathProxyServer(("127.0.0.1", 0), routes_file=isolated_routes)
+    threading.Thread(target=prx.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", prx.server_address[1], timeout=5)
+        conn.request("GET", "/myapp")
+        resp = conn.getresponse()
+        resp.read()
+        loc = resp.getheader("Location")
+        conn.close()
+        assert resp.status == 302
+        assert loc == "/myapp/login?next=/"
+    finally:
+        prx.shutdown()
+        prx.server_close()
+        up.shutdown()
+        up.server_close()
+
+

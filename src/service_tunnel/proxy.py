@@ -782,8 +782,19 @@ class PathProxyHandler(BaseHTTPRequestHandler):
         self.send_response(response.status, response.reason)
         resp_hop = _connection_hop_headers(response.msg)
         for key, value in response.getheaders():
-            if key.lower() not in resp_hop:
-                self.send_header(key, value)
+            kl = key.lower()
+            if kl in resp_hop:
+                continue
+            if kl == "location" and strip and prefix != "/":
+                if (
+                    value.startswith("/")
+                    and not value.startswith("//")
+                    and value != prefix
+                    and not value.startswith(prefix + "/")
+                    and not value.startswith(prefix + "?")
+                ):
+                    value = prefix + value
+            self.send_header(key, value)
         self.send_header("Connection", "close")
         self.end_headers()
         if self.command == "HEAD":
