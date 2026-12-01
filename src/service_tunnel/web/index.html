@@ -52,8 +52,11 @@
   button.danger:hover{border-color:var(--red)}
   .empty{color:var(--muted);font-size:13.5px;padding:20px 0}
   .svc-row{display:flex;align-items:center;justify-content:space-between;
-           padding:10px 0;border-bottom:1px solid var(--border);gap:12px;flex-wrap:wrap}
+           padding:12px 0;border-bottom:1px solid var(--border);gap:12px;flex-wrap:wrap}
   .svc-row:last-child{border-bottom:none}
+  .svc-info{display:flex;flex-direction:column;gap:3px;min-width:0}
+  .svc-title{font-weight:600;font-size:14.5px;color:var(--text)}
+  .svc-meta{color:var(--muted);font-size:12px}
   select,input{background:var(--panel2);color:var(--text);border:1px solid var(--border);
                border-radius:6px;padding:5px 8px;font-size:12.5px}
   .countdown{font-variant-numeric:tabular-nums;font-size:12.5px}
@@ -252,11 +255,19 @@ async function renderServices(){
   (data.docker || []).forEach(c => {
     (c.ports && c.ports.length ? c.ports : [null]).forEach(p => {
       if (p === null) return;
-      rows.push({label: `${esc(c.name)} <span class="tag">(docker, ${esc(c.image)}, pid ${esc(c.pid ?? '?')})</span>`, port: Number(p)});
+      rows.push({
+        name: esc(c.name),
+        meta: `(docker, ${esc(c.image)}, pid ${esc(c.pid ?? '?')})`,
+        port: Number(p),
+      });
     });
   });
   (data.manual || []).forEach(s => {
-    rows.push({label: `${esc(s.name)} <span class="tag">(manual, pid ${esc(s.pid ?? '?')})</span>`, port: Number(s.port)});
+    rows.push({
+      name: esc(s.name),
+      meta: `(manual, pid ${esc(s.pid ?? '?')})`,
+      port: Number(s.port),
+    });
   });
 
   if (!rows.length){ el.className="empty"; el.textContent="No services discovered. Is Docker running / anything listening on a TCP port?"; return; }
@@ -265,7 +276,10 @@ async function renderServices(){
     const p = esc(r.port);
     return `
     <div class="svc-row">
-      <div>${r.label} <span class="tag">:${p}</span></div>
+      <div class="svc-info">
+        <div class="svc-title">${r.name}</div>
+        <div class="svc-meta">${r.meta} :${p}</div>
+      </div>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
         <select id="method-${p}">
           <option value="cloudflared" selected>cloudflared (public, default)</option>
