@@ -51,12 +51,22 @@
   button.danger{border-color:rgba(255,107,107,.45);color:var(--red)}
   button.danger:hover{border-color:var(--red)}
   .empty{color:var(--muted);font-size:13.5px;padding:20px 0}
-  .svc-row{display:flex;align-items:center;justify-content:space-between;
-           padding:12px 0;border-bottom:1px solid var(--border);gap:12px;flex-wrap:wrap}
+  .svc-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;
+           padding:12px 0;border-bottom:1px solid var(--border);gap:16px}
   .svc-row:last-child{border-bottom:none}
   .svc-info{display:flex;flex-direction:column;gap:3px;min-width:0}
-  .svc-title{font-weight:600;font-size:14.5px;color:var(--text)}
-  .svc-meta{color:var(--muted);font-size:12px}
+  .svc-title-row{display:flex;align-items:center;gap:8px;min-width:0}
+  .svc-title{font-weight:600;font-size:14.5px;color:var(--text);
+             overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .svc-port{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;
+            color:var(--accent);background:rgba(91,140,255,.12);padding:1px 7px;
+            border-radius:6px;flex-shrink:0}
+  .svc-meta{color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .svc-actions{display:flex;gap:6px;align-items:center;flex-wrap:nowrap}
+  @media (max-width: 780px){
+    .svc-row{grid-template-columns:1fr;gap:10px}
+    .svc-actions{flex-wrap:wrap}
+  }
   select,input{background:var(--panel2);color:var(--text);border:1px solid var(--border);
                border-radius:6px;padding:5px 8px;font-size:12.5px}
   .countdown{font-variant-numeric:tabular-nums;font-size:12.5px}
@@ -257,7 +267,8 @@ async function renderServices(){
       if (p === null) return;
       rows.push({
         name: esc(c.name),
-        meta: `(docker, ${esc(c.image)}, pid ${esc(c.pid ?? '?')})`,
+        meta: `docker &middot; ${esc(c.image)} &middot; pid ${esc(c.pid ?? '?')}`,
+        metaTitle: `docker · ${c.image} · pid ${c.pid ?? '?'}`,
         port: Number(p),
       });
     });
@@ -265,7 +276,8 @@ async function renderServices(){
   (data.manual || []).forEach(s => {
     rows.push({
       name: esc(s.name),
-      meta: `(manual, pid ${esc(s.pid ?? '?')})`,
+      meta: `manual &middot; pid ${esc(s.pid ?? '?')}`,
+      metaTitle: `manual · pid ${s.pid ?? '?'}`,
       port: Number(s.port),
     });
   });
@@ -277,23 +289,26 @@ async function renderServices(){
     return `
     <div class="svc-row">
       <div class="svc-info">
-        <div class="svc-title">${r.name}</div>
-        <div class="svc-meta">${r.meta} :${p}</div>
+        <div class="svc-title-row">
+          <span class="svc-title" title="${r.name}">${r.name}</span>
+          <span class="svc-port">:${p}</span>
+        </div>
+        <div class="svc-meta" title="${esc(r.metaTitle)}">${r.meta}</div>
       </div>
-      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+      <div class="svc-actions">
         <select id="method-${p}">
-          <option value="cloudflared" selected>cloudflared (public, default)</option>
+          <option value="cloudflared" selected>cloudflared (default)</option>
           <option value="ngrok">ngrok (public)</option>
-          <option value="nip.io">nip.io (LAN only)</option>
-          <option value="sslip.io">sslip.io (LAN only)</option>
-          <option value="localhost.run">localhost.run (public, via SSH)</option>
-          <option value="runlocal.eu">runlocal.eu (public)</option>
+          <option value="nip.io">nip.io (LAN)</option>
+          <option value="sslip.io">sslip.io (LAN)</option>
+          <option value="localhost.run">localhost.run (SSH)</option>
+          <option value="runlocal.eu">runlocal.eu</option>
         </select>
-        <input id="dur-${p}" type="number" min="1" placeholder="mins (default 120)" style="width:130px">
-        <label class="tag" style="display:flex;align-items:center;gap:3px;cursor:pointer">
+        <input id="dur-${p}" type="number" min="1" placeholder="120 min" style="width:88px">
+        <label class="tag" style="display:flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap">
           <input id="indef-${p}" type="checkbox" style="width:auto"> no auto-stop
         </label>
-        <button class="primary" data-action="add" data-port="${p}">+ Tunnel</button>
+        <button class="primary" data-action="add" data-port="${p}" style="white-space:nowrap">+ Tunnel</button>
       </div>
     </div>
   `;}).join("");
